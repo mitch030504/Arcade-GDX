@@ -5,3 +5,4 @@ recompdata/
 __pycache__/
 *.pyc
 *.spec
+.tmp/

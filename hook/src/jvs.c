@@ -103,7 +103,7 @@ static void process(const uint8_t *p, int n) {
         case 0x22: {
             int ch = d[i++];
             out[o++] = 1;
-            for (int k = 0; k < ch; k++) { uint16_t v = k < 8 ? in.analog[k] : 0x8000; out[o++] = v >> 8; out[o++] = v & 0xFF; }
+            for (int k = 0; k < ch; k++) { uint16_t v = k < 8 ? in.analog[k] : 0x7FFF; out[o++] = v >> 8; out[o++] = v & 0xFF; }
             break;
         }
         case 0x23: { int ch = d[i++]; out[o++] = 1; for (int k = 0; k < ch; k++) { out[o++] = 0; out[o++] = 0; } break; }
@@ -121,16 +121,24 @@ static void process(const uint8_t *p, int n) {
         case 0x37: i += 2; out[o++] = 1; break;
         case 0x38: { int nb = d[i++]; i += nb * 2; out[o++] = 1; break; }
         case 0x39: { int nb = d[i++]; i += nb; out[o++] = 1; break; }
-        case 0x70: { // comandos Namco
+        case 0x70: { // comandos Namco / sub-serial da placa (COM3)
             uint8_t sub = d[i++];
-            if (sub == 0x03) { out[o++] = 1; out[o++] = 0; }
+            // Sub-serial: respostas medidas no guest. Sem elas a escrita em
+            // COM3 e engolida e os switches do Test Mode congelam.
+            if (sub == 0x03) { out[o++] = 1; out[o++] = 0; }               // status -> 01 00
+            else if (sub == 0x16) { if (i + 2 <= dn) i += 2; out[o++] = 1; } // abre -> 01
+            else if (sub == 0x15) { if (i + 2 <= dn) i += 2; out[o++] = 1; out[o++] = 0; } // RX -> 01 00
+            else if (sub == 0x05) { // TX: 70 05 <len> <bytes...> -> 01 01 00
+                int len = i < dn ? d[i++] : 0;
+                if (i + len > dn) len = dn - i;
+                i += len; out[o++] = 1; out[o++] = 1; out[o++] = 0;
+            }
             else if (sub == 0x18) { // 70 18 'P' 'L' modo ...
                 i += 2;
                 uint8_t m = d[i++];
                 i += (m == 0x02) ? 2 : 1;
                 out[o++] = 1; out[o++] = 0;
             }
-            else if (sub == 0x15 || sub == 0x16) { i += 2; out[o++] = 1; out[o++] = 1; }
             else { hexlog("JVS: 70 desconhecido:", d + i - 2, dn - i + 2); out[o++] = 1; out[o++] = 1; i = dn; }
             break;
         }

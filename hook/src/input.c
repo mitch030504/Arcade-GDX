@@ -295,6 +295,14 @@ static float dz(float v) { // zona morta em meio-eixo 0..1
     return (v - d) / (1 - d);
 }
 
+// Curso do pedal na calibração do proprio jogo: repouso 0xA000, fundo 0xD000.
+static int pedal_u16(float v, int invert) {
+    if (v < 0) v = 0; else if (v > 1) v = 1;
+    if (invert) v = 1.f - v;
+    int u = 0xA000 + (int)(v * 12288.0f + .5f);   // 0x3000 = 12288
+    return u > 0xD000 ? 0xD000 : u;
+}
+
 // valor da binding: meio-eixo/curso/botão -> 0..1 ; eixo inteiro -> -1..1 (em *full)
 static float eval(const binding *b, int focused, float *full, int *has_full) {
     switch (b->type) {
@@ -430,11 +438,15 @@ void input_poll(input_state *s) {
     if (kb_steer < target) kb_steer = kb_steer + step > target ? target : kb_steer + step;
     else if (kb_steer > target) kb_steer = kb_steer - step < target ? target : kb_steer - step;
     int steer = has_full ? (int)(steer_full * 32767) : kb_steer;
-    int sv = 0x8000 + steer; if (sv < 0) sv = 0; if (sv > 0xFFFF) sv = 0xFFFF;
-    int gv = (int)(val[A_GAS] * 0xFFFF), bv = (int)(val[A_BRAKE] * 0xFFFF);
-    if (inv_gas) gv = 0xFFFF - gv;
-    if (inv_brake) bv = 0xFFFF - bv;
-    for (int k = 0; k < 8; k++) s->analog[k] = 0x8000;
+    // The guest ships its own factory calibration (L_0084F510 at 0x0084F510,
+    // normalised as (v - low) / span): steering spans 0x0FFE..0xF000 about a
+    // centre of exactly 0x7FFF, and both pedals rest at 0xA000 and reach
+    // 0xD000. Centring on 0x8000 trips the guest's own "centred?" test, and a
+    // pedal at 0 reads as full throttle.
+    int sv = 0x7FFF + (int)((long long)steer * 0x7001 / 32767);
+    if (sv < 0x0FFE) sv = 0x0FFE; else if (sv > 0xF000) sv = 0xF000;
+    int gv = pedal_u16(val[A_GAS], inv_gas), bv = pedal_u16(val[A_BRAKE], inv_brake);
+    for (int k = 0; k < 8; k++) s->analog[k] = 0x7FFF;
     s->analog[ch_steer & 7] = sv;
     s->analog[ch_gas & 7] = gv;
     s->analog[ch_brake & 7] = bv;
