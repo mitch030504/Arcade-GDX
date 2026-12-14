@@ -127,7 +127,26 @@ int __stdcall BngRwReqCancel(int a) {
     return 1;
 }
 int __stdcall BngRwIsCmdExec(int a) { return (a >= 0 && a < 8 && waiting[a]) ? 1 : 0; }
-int __stdcall BngRwReqSendUrlTo(int a, int b, int c, int *d, char *e, char *f, int g, int h) { return 1; }
+typedef struct { void *fn; void *arg; int unit; } urljob;
+static DWORD WINAPI url_thread(LPVOID p) {
+    urljob *j = p; Sleep(50);
+    InterlockedExchange(&waiting[j->unit], 0);
+    // O jogo so avanca do estado 4 para o 5 quando este callback grava o
+    // resultado em [param] e 1 em [param+4].
+    call_cb3(j->fn, j->unit, 0, j->arg);
+    free(j); return 0;
+}
+int __stdcall BngRwReqSendUrlTo(int a, int b, int c, int *d, char *e, char *f, int g, int h) {
+    hlog("BngRwReqSendUrlTo(%d, %d, %d, hdr %p, url %s, opt %s)", a, b, c, d, e ? e : "", f ? f : "");
+    if (a < 0 || a > 7) return -100;
+    if (!e || !*e || strlen(e) > 0xB8) return -100;
+    if (d && d[0] != 0x101 && d[0] != 0x210) return -400;   // 0x210 e o real; 0x101 vem do leitor emulado
+    if (f && strlen(f) > 0x20) return -100;
+    InterlockedExchange(&waiting[a], 1);                    // IsCmdExec fica ocupado ate o callback
+    urljob *j = malloc(sizeof *j); j->fn = (void*)(uintptr_t)g; j->arg = (void*)(uintptr_t)h; j->unit = a;
+    CloseHandle(CreateThread(NULL, 0, url_thread, j, 0, NULL));
+    return 1;
+}
 int __stdcall BngRwReqWaitTouch(int a, int b, int c, void *cb, void *arg) {
     hlog("BngRwReqWaitTouch(%d, %d, %d)", a, b, c);
     if (a < 0 || a > 7) return -1;
