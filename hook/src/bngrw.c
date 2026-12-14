@@ -123,17 +123,21 @@ int __stdcall BngRwReqBeep(int a, int b, int c, int d) { return 1; }
 int __stdcall BngRwReqCancel(int a) {
     if (a < 0 || a > 7) return -100;
     if (waiting[a]) hlog("BngRwReqCancel(%d)", a);
+    InterlockedIncrement(&gen[a]);              // invalida o job pendente (URL inclusive)
     InterlockedExchange(&waiting[a], 0);
     return 1;
 }
 int __stdcall BngRwIsCmdExec(int a) { return (a >= 0 && a < 8 && waiting[a]) ? 1 : 0; }
-typedef struct { void *fn; void *arg; int unit; } urljob;
+typedef struct { void *fn; void *arg; int unit; LONG gen; } urljob;
 static DWORD WINAPI url_thread(LPVOID p) {
     urljob *j = p; Sleep(50);
-    InterlockedExchange(&waiting[j->unit], 0);
-    // O jogo so avanca do estado 4 para o 5 quando este callback grava o
-    // resultado em [param] e 1 em [param+4].
-    call_cb3(j->fn, j->unit, 0, j->arg);
+    // So entrega se ninguem cancelou nem comecou outro comando na mesma unidade.
+    if (gen[j->unit] == j->gen) {
+        InterlockedExchange(&waiting[j->unit], 0);
+        // O jogo so avanca do estado 4 para o 5 quando este callback grava o
+        // resultado em [param] e 1 em [param+4].
+        call_cb3(j->fn, j->unit, 0, j->arg);
+    }
     free(j); return 0;
 }
 int __stdcall BngRwReqSendUrlTo(int a, int b, int c, int *d, char *e, char *f, int g, int h) {
@@ -142,9 +146,14 @@ int __stdcall BngRwReqSendUrlTo(int a, int b, int c, int *d, char *e, char *f, i
     if (!e || !*e || strlen(e) > 0xB8) return -100;
     if (d && d[0] != 0x101 && d[0] != 0x210) return -400;   // 0x210 e o real; 0x101 vem do leitor emulado
     if (f && strlen(f) > 0x20) return -100;
+    urljob *j = malloc(sizeof *j);
+    if (!j) return -1;
+    j->fn = (void*)(uintptr_t)g; j->arg = (void*)(uintptr_t)h; j->unit = a;
+    j->gen = InterlockedIncrement(&gen[a]);
     InterlockedExchange(&waiting[a], 1);                    // IsCmdExec fica ocupado ate o callback
-    urljob *j = malloc(sizeof *j); j->fn = (void*)(uintptr_t)g; j->arg = (void*)(uintptr_t)h; j->unit = a;
-    CloseHandle(CreateThread(NULL, 0, url_thread, j, 0, NULL));
+    HANDLE th = CreateThread(NULL, 0, url_thread, j, 0, NULL);
+    if (!th) { free(j); InterlockedExchange(&waiting[a], 0); return -1; }
+    CloseHandle(th);
     return 1;
 }
 int __stdcall BngRwReqWaitTouch(int a, int b, int c, void *cb, void *arg) {
