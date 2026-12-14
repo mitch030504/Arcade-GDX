@@ -102,6 +102,23 @@ def message(text):
                 break
 
 
+def clear_boot_limit():
+    """A boot_limit stamp older than the game's offline limit stops the next start with
+    E05-54; they are rewritten at boot, so every runner deletes them first. Observed with
+    a 37-hour-old file."""
+    import glob
+    n = 0
+    for root in (paths.SAVES_F, paths.SAVES_G):
+        for p in glob.glob(os.path.join(root, "**", "boot_limit_*"), recursive=True):
+            try:
+                os.remove(p)
+                n += 1
+            except OSError:
+                pass
+    if n:
+        print(f"cleared {n} stale boot_limit file(s)", flush=True)
+
+
 def play(lang=None, extra=()):
     if not prepare.is_built():
         src = prepare.setting("source")
@@ -121,6 +138,7 @@ def play(lang=None, extra=()):
         if got != lang:
             print("The English translation isn't downloaded yet: build again to get it.", flush=True)
     prepare.install_loader()
+    clear_boot_limit()
     if paths.WINDOWS:
         missing = prepare.missing_windows_runtimes()
         if missing:
