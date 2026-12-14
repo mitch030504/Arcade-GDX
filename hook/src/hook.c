@@ -59,7 +59,7 @@ int iat_hook(HMODULE mod, const char *dll, const char *func, void *repl, void **
 // ---------------------------------------------------------------- serial (JVS em COM3)
 static HANDLE g_jvs_handle;   // handle falso devolvido para COM3
 static HANDLE g_str_handle;   // handle falso para a STR PCB (motor do volante)
-static int str_greeted;       // C01 ja enviado; depois so E00
+static LONG str_sent;        // bytes ja entregues: C01 uma vez, depois E00 repetido
 static int g_str_port = 1;
 #define IS_FAKE(h) ((h) && ((h) == g_jvs_handle || (h) == g_str_handle))
 
@@ -94,7 +94,7 @@ static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURI
         }
         if (num == g_str_port) {
             if (!g_str_handle) g_str_handle = CreateEventA(NULL, FALSE, FALSE, NULL);
-            str_greeted = 0;
+            InterlockedExchange(&str_sent, 0);
             hlog("CreateFileA(%s) -> STR PCB emulada (%p)", name, g_str_handle);
             return g_str_handle;
         }
@@ -150,15 +150,55 @@ FAKE_OK(GetCommModemStatus, LPDWORD s) {
 static BOOL (WINAPI *o_ReadFileEx)(HANDLE, LPVOID, DWORD, LPOVERLAPPED, LPOVERLAPPED_COMPLETION_ROUTINE);
 static BOOL (WINAPI *o_WriteFileEx)(HANDLE, LPCVOID, DWORD, LPOVERLAPPED, LPOVERLAPPED_COMPLETION_ROUTINE);
 static BOOL (WINAPI *o_CancelIoEx)(HANDLE, LPOVERLAPPED);
-typedef struct { LPOVERLAPPED_COMPLETION_ROUTINE fn; LPOVERLAPPED ov; DWORD n; } apcjob;
-static void CALLBACK apc_complete(ULONG_PTR p) { apcjob *j = (apcjob*)p; j->fn(0, j->n, j->ov); free(j); }
+typedef struct apcjob { struct apcjob *next; LPOVERLAPPED_COMPLETION_ROUTINE fn; LPOVERLAPPED ov; DWORD n; int cancelled; } apcjob;
+static apcjob *g_pending;
+static CRITICAL_SECTION g_pend_cs;
+static INIT_ONCE g_pend_once = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK pend_cs_init(PINIT_ONCE o, PVOID p, PVOID *c) { InitializeCriticalSection(&g_pend_cs); return TRUE; }
+static void pend_lock(void) { InitOnceExecuteOnce(&g_pend_once, pend_cs_init, NULL, NULL); EnterCriticalSection(&g_pend_cs); }
+static void pend_unlock(void) { LeaveCriticalSection(&g_pend_cs); }
+static BOOL pend_remove(apcjob *j) {
+    apcjob **pp = &g_pending;
+    while (*pp && *pp != j) pp = &(*pp)->next;
+    if (*pp) { *pp = j->next; return TRUE; }
+    return FALSE;
+}
+static void CALLBACK apc_complete(ULONG_PTR p) {
+    apcjob *j = (apcjob*)p; int cancelled;
+    pend_lock();
+    pend_remove(j);
+    cancelled = j->cancelled;
+    pend_unlock();
+    // OVERLAPPED is only marked done here, in the APC, not on the posting thread.
+    if (j->ov) {
+        j->ov->Internal = 0;
+        j->ov->InternalHigh = cancelled ? 0 : j->n;
+        if (j->ov->hEvent) SetEvent(j->ov->hEvent);
+    }
+    if (j->fn) j->fn(cancelled ? ERROR_OPERATION_ABORTED : 0, cancelled ? 0 : j->n, j->ov);
+    free(j);
+}
 static void complete_later(LPOVERLAPPED_COMPLETION_ROUTINE fn, LPOVERLAPPED ov, DWORD n) {
-    if (ov) { ov->Internal = 0; ov->InternalHigh = n; }
-    if (!fn) return;
-    apcjob *j = malloc(sizeof *j); j->fn = fn; j->ov = ov; j->n = n;
-    HANDLE th = OpenThread(THREAD_SET_CONTEXT, FALSE, GetCurrentThreadId());
-    QueueUserAPC(apc_complete, th, (ULONG_PTR)j);
-    CloseHandle(th);
+    if (!fn) {
+        if (ov) { ov->Internal = 0; ov->InternalHigh = n; if (ov->hEvent) SetEvent(ov->hEvent); }
+        return;
+    }
+    apcjob *j = malloc(sizeof *j);
+    HANDLE th = NULL; BOOL ok = FALSE;
+    if (j) {
+        j->fn = fn; j->ov = ov; j->n = n; j->cancelled = 0;
+        pend_lock(); j->next = g_pending; g_pending = j; pend_unlock();
+        th = OpenThread(THREAD_SET_CONTEXT, FALSE, GetCurrentThreadId());
+        ok = th && QueueUserAPC(apc_complete, th, (ULONG_PTR)j);
+        if (th) CloseHandle(th);
+    }
+    if (!ok) {
+        // No APC will run: deliver it now rather than dropping the completion.
+        if (j) { pend_lock(); pend_remove(j); pend_unlock(); }
+        if (ov) { ov->Internal = 0; ov->InternalHigh = n; if (ov->hEvent) SetEvent(ov->hEvent); }
+        fn(0, n, ov);
+        free(j);
+    }
 }
 static int str_logged;
 static BOOL WINAPI h_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE fn) {
@@ -181,13 +221,14 @@ static BOOL WINAPI h_ReadFileEx(HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, 
     if (h && h == g_str_handle) {
         // A placa STR fala primeiro e nunca recebe comando na fase de saude:
         // C01 uma vez (steering ready, +0x49), depois E00 (healthy, +0x4A).
-        // E00 sozinho nunca satisfaz a checagem, que le +0x49.
-        static const char c01[] = "C01", e00[] = "E00";
-        const char *reply = str_greeted ? e00 : c01;
+        // E00 sozinho nunca satisfaz a checagem, que le +0x49. The stream is
+        // kept byte-wise so a short read cannot skip past C01.
         DWORD k = n < 3 ? n : 3;
-        static int said; if (said++ < 5) hlog("STR -> %s (leitura de %d bytes)", reply, (int)n);
-        memcpy(buf, reply, k);
-        str_greeted = 1;
+        for (DWORD b = 0; b < k; b++) {
+            LONG i = InterlockedIncrement(&str_sent) - 1;
+            ((char*)buf)[b] = i < 3 ? "C01"[i] : "E00"[(i - 3) % 3];
+        }
+        static int said; if (said++ < 5) hlog("STR -> %d byte(s) at %ld", (int)n, (long)str_sent);
         Sleep(4);
         complete_later(fn, ov, k);
         return TRUE;
@@ -195,7 +236,15 @@ static BOOL WINAPI h_ReadFileEx(HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, 
     return o_ReadFileEx(h, buf, n, ov, fn);
 }
 static BOOL WINAPI h_CancelIoEx(HANDLE h, LPOVERLAPPED ov) {
-    if (IS_FAKE(h)) return TRUE;
+    if (IS_FAKE(h)) {
+        if (ov) {
+            pend_lock();
+            for (apcjob *j = g_pending; j; j = j->next)
+                if (j->ov == ov) j->cancelled = 1;
+            pend_unlock();
+        }
+        return TRUE;
+    }
     return o_CancelIoEx(h, ov);
 }
 
