@@ -50,3 +50,7 @@ void server_notify(const char *path);
 extern volatile LONG g_coin_events;
 void card_game_said(const char *s);
 void options_apply(HMODULE exe);
+
+// ffb.c
+void ffb_update(int pos, int vib, int force, int aux);
+void ffb_stop(void);

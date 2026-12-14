@@ -59,6 +59,7 @@ int iat_hook(HMODULE mod, const char *dll, const char *func, void *repl, void **
 // ---------------------------------------------------------------- serial (JVS em COM3)
 static HANDLE g_jvs_handle;   // handle falso devolvido para COM3
 static HANDLE g_str_handle;   // handle falso para a STR PCB (motor do volante)
+static int str_greeted;       // C01 ja enviado; depois so E00
 static int g_str_port = 1;
 #define IS_FAKE(h) ((h) && ((h) == g_jvs_handle || (h) == g_str_handle))
 
@@ -93,6 +94,7 @@ static HANDLE WINAPI h_CreateFileA(LPCSTR name, DWORD acc, DWORD share, LPSECURI
         }
         if (num == g_str_port) {
             if (!g_str_handle) g_str_handle = CreateEventA(NULL, FALSE, FALSE, NULL);
+            str_greeted = 0;
             hlog("CreateFileA(%s) -> STR PCB emulada (%p)", name, g_str_handle);
             return g_str_handle;
         }
@@ -126,7 +128,7 @@ static BOOL WINAPI h_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD wr, LPOVE
 }
 
 static BOOL WINAPI h_CloseHandle(HANDLE h) {
-    if (IS_FAKE(h)) return TRUE;
+    if (IS_FAKE(h)) { if (h == g_str_handle) ffb_stop(); return TRUE; }
     return o_CloseHandle(h);
 }
 #define FAKE_OK(name, ...) static BOOL WINAPI h_##name(HANDLE h, __VA_ARGS__)
@@ -161,11 +163,15 @@ static void complete_later(LPOVERLAPPED_COMPLETION_ROUTINE fn, LPOVERLAPPED ov, 
 static int str_logged;
 static BOOL WINAPI h_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE fn) {
     if (h && h == g_str_handle) {
+        const uint8_t *b = buf;
         if (str_logged < 40) {
-            char t[128]; int o = 0; const uint8_t *b = buf;
+            char t[128]; int o = 0;
             for (DWORD i = 0; i < n && o < 120; i++) o += sprintf(t + o, "%02X ", b[i]);
             hlog("STR <- %s", t); str_logged++;
         }
+        // Modo 1: FF FF <pos lo> <pos hi6> <vib> 00 <force> 00 <aux> 00
+        if (n >= 10 && b[0] == 0xFF && b[1] == 0xFF)
+            ffb_update(b[2] | ((b[3] & 0x3F) << 8), b[4], b[6], (int8_t)b[8]);
         complete_later(fn, ov, n);
         return TRUE;
     }
@@ -173,10 +179,15 @@ static BOOL WINAPI h_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov
 }
 static BOOL WINAPI h_ReadFileEx(HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE fn) {
     if (h && h == g_str_handle) {
-        static const char reply[] = "C01";
+        // A placa STR fala primeiro e nunca recebe comando na fase de saude:
+        // C01 uma vez (steering ready, +0x49), depois E00 (healthy, +0x4A).
+        // E00 sozinho nunca satisfaz a checagem, que le +0x49.
+        static const char c01[] = "C01", e00[] = "E00";
+        const char *reply = str_greeted ? e00 : c01;
         DWORD k = n < 3 ? n : 3;
-        static int said; if (said++ < 5) hlog("STR -> C01 (leitura de %d bytes)", (int)n);
+        static int said; if (said++ < 5) hlog("STR -> %s (leitura de %d bytes)", reply, (int)n);
         memcpy(buf, reply, k);
+        str_greeted = 1;
         Sleep(4);
         complete_later(fn, ov, k);
         return TRUE;

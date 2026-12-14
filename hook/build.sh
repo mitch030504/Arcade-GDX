@@ -7,8 +7,8 @@ mkdir -p out
 CC=${CC:-i686-w64-mingw32-gcc}
 STRIP=${STRIP:-i686-w64-mingw32-strip}
 $CC -O2 -Wall -Wno-unused-function -Wno-unused-parameter -std=gnu11 -shared -static-libgcc \
-  -o out/bngrw.dll src/hook.c src/jvs.c src/input.c src/ipc.c src/bngrw.c src/misc.c src/net.c src/ctrl.c src/video.c src/profile.c src/drives.c src/dinput.c src/cb.S src/bngrw.def \
-  -lole32 -loleaut32 -lws2_32 -lwinmm -luuid -lpsapi -Wl,--enable-stdcall-fixup
+  -o out/bngrw.dll src/hook.c src/jvs.c src/input.c src/ipc.c src/bngrw.c src/misc.c src/net.c src/ctrl.c src/video.c src/profile.c src/drives.c src/dinput.c src/ffb.c src/cb.S src/bngrw.def \
+  -lole32 -loleaut32 -lws2_32 -lwinmm -ldinput8 -ldxguid -luuid -lpsapi -Wl,--enable-stdcall-fixup
 $STRIP out/bngrw.dll
 $CC -O2 -Wall -std=gnu11 -static-libgcc -o out/mkdxinput.exe src/mkdxinput.c -lwinmm
 $STRIP out/mkdxinput.exe
