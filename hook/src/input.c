@@ -396,6 +396,24 @@ void input_poll(input_state *s) {
         if (t > 3000 && t % 3000 < 400) on[A_CARD] = 1;
         if (t > 170000) { DWORD ph = (t - 170000) % 1500; if (ph < 200) on[A_ITEM] = 1; val[A_GAS] = 1; }
     }
+    // MKDX_TEST_HOLD_AT_MS="inicio:duracao": segura o Teste (F1) por uma janela.
+    // O Test Mode exige a amostra bruta alta por 360 quadros (~6 s), entao um
+    // toque nunca entra no menu; isto reproduz o operador segurando a chave.
+    static long test_hold_at = -2, test_hold_len;
+    if (test_hold_at == -2) {
+        char e[32] = "";
+        test_hold_at = -1;
+        if (GetEnvironmentVariableA("MKDX_TEST_HOLD_AT_MS", e, sizeof e) > 0) {
+            char *end = NULL;
+            test_hold_at = strtol(e, &end, 10);
+            test_hold_len = end && *end == ':' ? strtol(end + 1, NULL, 10) : 10000;
+        }
+    }
+    if (test_hold_at >= 0) {
+        DWORD t = GetTickCount() - t0;
+        if (t >= (DWORD)test_hold_at && t < (DWORD)(test_hold_at + test_hold_len)) on[A_TEST] = 1;
+        else if (!(test_hold_len > 0)) on[A_TEST] = 1;
+    }
     if (autoplay) {
         DWORD t = GetTickCount() - t0;
         if (t % 8000 < 300) on[A_COIN] = 1;
