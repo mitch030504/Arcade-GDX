@@ -100,25 +100,9 @@ void promo_tick(void) {
     int n = grant_promo();
     if (n) { static int c; if (c++ < 20) hlog("itens de codigo promocional liberados (%d karts na lista do jogador)", n); }
 }
-// Configuração da máquina (menu de teste): settings = *(*(*(0xEC2A08)+0x190)+0x34)
-//   byte +0x1A = vendedora de cartões IC instalada. Sem vendedora o jogo não tenta vender cartão
-//   no meio da partida (senão dá E23-01 "IC CARD VENDOR DISCONNECT ERROR").
-static void no_card_vendor(void) {
-    uint8_t *sys = *(uint8_t**)EVA(0xEC2A08);
-    if (!sys || IsBadReadPtr(sys + 0x190, 4)) return;
-    uint8_t *a = *(uint8_t**)(sys + 0x190);
-    if (!a || IsBadReadPtr(a + 0x34, 4)) return;
-    uint8_t *st = *(uint8_t**)(a + 0x34);
-    if (!st || IsBadWritePtr(st + 0x1A, 1)) return;
-    if (st[0x1A]) { st[0x1A] = 0; hlog("configuracao: vendedora de cartoes IC = nenhuma"); }
-}
-static DWORD WINAPI promo_thread(LPVOID p) {
-    for (;;) {
-        Sleep(700);
-        if (cfg_int("General", "DisableCardVender", 1)) no_card_vendor();
-    }
-    return 0;
-}
+// Configuração da máquina (menu de teste): a vendedora de cartões IC é
+// desligada no runtime em 0x601EC0 (misc.c), sem reescrever o byte +0x1A do
+// registro do Test Mode (que é a linha Game do operador).
 
 static int bytes_eq(uint8_t *a, const char *hex) {
     for (int i = 0; hex[i * 2]; i++) { unsigned v; sscanf(hex + i * 2, "%2x", &v); if (a[i] != v) return 0; }
@@ -253,5 +237,4 @@ void options_apply(HMODULE exe) {
         } else { hlog("troca de sequencia NAO encontrada: aviso normal, vsync normal"); g_turbo = 0; }
     }
     if (cfg_int("Debug", "SeqLog", 0)) CloseHandle(CreateThread(NULL, 0, seq_watch, NULL, 0, NULL));
-    CloseHandle(CreateThread(NULL, 0, promo_thread, NULL, 0, NULL));
 }

@@ -92,3 +92,38 @@ _seq_stub:
     push %eax
     mov %esi, %eax
     jmp *_seq_ret
+
+    .globl _tm_switch_hook
+    .globl _tm_switch_tramp
+    .globl _tm_switch_board
+# 0x5F9190: EAX = board, stack [ret, float dt], ret 4. Refresh the cabinet
+# switch copy from the live JVS snapshot before the original rebuilds the word.
+_tm_switch_hook:
+    mov %eax, _tm_switch_board
+    pop %eax                 # caller return address
+    pop %ecx                 # dt argument
+    push %eax                # restore [dt, caller_ret] after putting a dummy
+    push %ecx                # return address for the original
+    pushl $_tm_switch_post   # return address of our post-hook
+    mov _tm_switch_board, %eax
+    jmp *_tm_switch_tramp
+_tm_switch_post:
+    pushfl
+    pusha
+    push _tm_switch_board
+    call _tm_switch_refresh
+    add $4, %esp
+    popa
+    popfl
+    ret
+
+    .globl _tm_no_vendor_hook
+    .globl _tm_no_vendor_tramp
+# 0x601EC0: this in EDI, no stack args, plain ret. Run the original, then clear
+# the runtime IC-vendor copy at [edi+0xAD8] without touching the record byte.
+_tm_no_vendor_hook:
+    pushl $_tm_no_vendor_post
+    jmp *_tm_no_vendor_tramp
+_tm_no_vendor_post:
+    movl $0, 0xAD8(%edi)
+    ret

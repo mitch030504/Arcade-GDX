@@ -116,7 +116,9 @@ release in case your system has none.
 | Pause (keep playing / save and quit) | Enter + 5 | Start + Select |
 | Test / Service (operator menu) | F1 / F2 | — |
 
-Change them in **Controls & Banapass** (`ArcadeGDX --config`).
+To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; navigate with **W / S**
+(or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F2. Change them in
+**Controls & Banapass** (`ArcadeGDX --config`).
 
 PlayStation controllers (DualSense, DualShock 4) work like an Xbox pad without DS4Windows or Steam Input:
 Cross = A, Circle = B, Square = X, Triangle = Y, Options = Start, Create = Back.

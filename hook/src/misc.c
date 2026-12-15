@@ -128,6 +128,36 @@ static DWORD WINAPI dbg_thread(LPVOID p) {
             if (o && !IsBadReadPtr(o, 0x60)) hlog("dbg ec2a10: %x %x %x %x | 54=%x 5e=%x", o[0], o[1], o[2], o[3], o[0x15], ((uint8_t*)o)[0x5e]);
     }
 }
+uint32_t tm_switch_board;
+void *tm_switch_tramp;
+void *tm_no_vendor_tramp;
+extern void tm_switch_hook(void);
+extern void tm_no_vendor_hook(void);
+
+// 0x5F9190 rebuilds the 7-bit Test Mode switch word from board+0x15C..0x162,
+// but 0x5F63C0 only copies them while [0xEC2470] == 0 (never after boot).
+// Refresh those bytes from the live JVS snapshot before the original reads
+// them, and clear the runtime IC-vendor copy at 0x601EC0 instead of editing
+// the operator's TestMode record (record +0x1A).
+void tm_switch_refresh(uint32_t board)
+{
+    uint32_t snap;
+    uint8_t *s, *b;
+    if (!g_exe || board < 0x10000u) return;
+    snap = *(uint32_t *)(g_exe + (0xEC3728 - 0x400000));
+    if (snap < 0x10000u) return;
+    s = (uint8_t *)(uintptr_t)snap;
+    b = (uint8_t *)(uintptr_t)board;
+    if (IsBadReadPtr(s, 0x4A0) || IsBadWritePtr(b + 0x15C, 7)) return;
+    b[0x15E] = s[0x300 + 0x187] & 1u;   // Test
+    b[0x15F] = s[0x300 + 0x18C] & 1u;   // Service
+    b[0x160] = s[0x300 + 0x18D] & 1u;   // up
+    b[0x161] = s[0x300 + 0x18E] & 1u;   // down
+    b[0x162] = s[0x300 + 0x191] & 1u;   // enter
+    b[0x15D] = s[0x300 + 0x199] & 1u;
+    b[0x15C] = (s[0x300 + 0x195] | s[0x300 + 0x196]) & 1u;
+}
+
 void patches_apply(HMODULE exe) {
     g_exe = (uint8_t*)exe;
     if (cfg_int("Debug", "StateLog", 0)) CloseHandle(CreateThread(NULL, 0, dbg_thread, NULL, 0, NULL));
@@ -167,6 +197,18 @@ void patches_apply(HMODULE exe) {
         } else hlog("patch: vendedora NAO aplicado");
     }
 
+    if (bytes_match(VA(0x5F9190), "558BEC83EC10535657")) {
+        tm_switch_tramp = make_tramp(VA(0x5F9190), 6);
+        jmp_to(VA(0x5F9190), tm_switch_hook);
+        hlog("patch: switches do Test Mode atualizados pelo snapshot JVS");
+    } else hlog("patch: switches do Test Mode NAO aplicados");
+    if (cfg_int("General", "DisableCardVender", 1)) {
+        if (bytes_match(VA(0x601EC0), "558BEC6AFF68DB57")) {
+            tm_no_vendor_tramp = make_tramp(VA(0x601EC0), 5);
+            jmp_to(VA(0x601EC0), tm_no_vendor_hook);
+            hlog("patch: vendedora IC desligada no runtime (registro preservado)");
+        } else hlog("patch: vendedora IC runtime NAO aplicado");
+    }
     options_apply(exe);
     if (bytes_match(VA(0x8B17B0), "558BEC81EC70060000")) {
         jmp_to(VA(0x8B17B0), fake_dongle_enum);
