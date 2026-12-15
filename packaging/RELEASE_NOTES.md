@@ -23,6 +23,17 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 - **Tests**: host tests for `agdx/gamepad.py` (edge semantics, hotplug add/remove, keyboard-only
   devices ignored, button mapping, dedupe, a fake SDL3 backend) run without controllers or hardware.
 
+- **Force feedback (wheels)**: DirectInput effects are now driven from one worker thread instead of the
+  game's serial thread; the extra buttons/axes of a real wheel win over a gamepad; hardware autocenter is
+  turned off while the loader supplies the spring; a device loss retries/reopens; failures to acquire the
+  wheel are logged with the HRESULT; and force is stopped before the pause/card window suspends the game
+  (via a small `mkdx_ffb.stop`/`mkdx_ffb.stopped` handshake in the game folder). New `[Force]` gain,
+  sign and max-position options are available in the settings window.
+- **Wheel pedals and steering**: pedals learn their rest position (including pedals resting at the maximum
+  end), support a combined one-axis pedal, and bindings keep the pedal's travel direction; steering learns
+  its centre and rescales the full-axis deadzone instead of jumping; a real wheel is preferred over a
+  gamepad for driving axes; new default bindings cover `JOY0` wheels out of the box.
+
 ### Fixed in 1.0.18: saved progress loads again
 - **"This card has been saved on an updated version of the game"** ([#16](https://github.com/MrPinguimBr/Arcade-GDX/issues/16),
   [#17](https://github.com/MrPinguimBr/Arcade-GDX/issues/17)): the game saved your progress, but the local server sent it
