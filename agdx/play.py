@@ -154,8 +154,9 @@ def play(lang=None, extra=()):
                 "again from your dump.")
         return 1
 
-    from . import server
+    from . import server, camera
     srv = server.start(server_port())
+    cam = camera.start() if not paths.WINDOWS else None
     made = []
     try:
         if paths.WINDOWS:
@@ -179,6 +180,8 @@ def play(lang=None, extra=()):
         message(f"Couldn't start the game: {e}. On Linux, Wine must be installed.")
         return 1
     finally:
+        if cam:
+            cam.close()
         if srv:
             srv.shutdown()
         for letter in made:

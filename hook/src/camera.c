@@ -6,13 +6,10 @@
 // NamCam boot check then raises E08-01.
 //
 // This replaces that enumeration under Wine when [General] Camera=1 with one
-// IMFActivate whose IMFMediaSource serves a static YUY2 640x480 test card.
-// Stage 1 only needs the boot gate: the game activates the source, creates a
-// source reader, asks for the native media type and its subtype/size/stride,
-// and sets it as the current type - it never calls ReadSample there.
-//
-// Real frames (v4l2 over the local helper) and rotation/mirror come later;
-// see docs/plans/arcade-gdx-mf-shim.md in the RE project.
+// IMFActivate whose IMFMediaSource serves YUY2 640x480 frames. A native feeder
+// streams real v4l2 frames over 127.0.0.1:[Camera] Port; when it is absent the
+// source falls back to a static test card so the game's boot gate still clears.
+// Rotation/mirror are applied before each sample reaches the game.
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -101,9 +98,13 @@ static int cam_feed_read(uint8_t *dst)
     while (got < CAM_BYTES) {
         int r = recv(g_cam_sock, (char *)dst + got, CAM_BYTES - got, 0);
         if (r > 0) { got += r; continue; }
-        /* A timeout is normal while ffmpeg starts or between frames: keep
-         * the connection. Only a closed / failed socket reconnects. */
-        if (r < 0 && WSAGetLastError() == WSAETIMEDOUT) return 0;
+        /* A timeout before any byte is normal while ffmpeg starts or between
+         * frames: keep the connection. After a partial frame it would leave
+         * the stream shifted, so drop the socket and reconnect at a boundary. */
+        if (r < 0 && WSAGetLastError() == WSAETIMEDOUT) {
+            if (got == 0) return 0;
+            closesocket(g_cam_sock); g_cam_sock = INVALID_SOCKET; return 0;
+        }
         closesocket(g_cam_sock); g_cam_sock = INVALID_SOCKET; return 0;
     }
     if (++g_cam_frames <= 5 || g_cam_frames % 300 == 0)

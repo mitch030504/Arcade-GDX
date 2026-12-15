@@ -8,3 +8,5 @@
 - **PyInstaller bootloader** — GPL-2.0 with the bootloader exception, https://pyinstaller.org.
 - **MKDX-English-Mod** by Harmmmm and contributors — https://github.com/Harmmmm/MKDX-English-Mod.
   Not shipped: downloaded from its own repository on your PC when you pick English.
+- **ffmpeg** (optional, Linux only) — LGPL/GPL depending on build, https://ffmpeg.org.
+  Not shipped: used only when the PC camera option is enabled, if `ffmpeg` is installed on the system.

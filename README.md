@@ -30,6 +30,8 @@ cards that keep your progress, controller setup in a window, and the English fan
 - 🕹️ **Plays without the cabinet.** The loader (`bngrw.dll`) emulates the JVS I/O board, the steering
   wheel motor board, the Banapass card reader, the USB dongle and the store network, and skips
   the camera and card-vendor checks.
+- 📷 **PC camera as NamCam (Linux/Wine).** Turn on the camera in the settings window to use a webcam
+  as the cabinet camera, with rotation and mirror options (uses `ffmpeg` when available).
 - 💳 **Offline Banapass.** A local server (127.0.0.1 only) answers the game the way the Banapassport
   servers did. Each card is a file with its own player name, unlocks and progress; nothing goes
   to the internet and no real card is copied or faked.
@@ -155,7 +157,9 @@ loads it at start, and the loader then:
 - hands the game a valid dongle and the ShareK IPC object, fakes the store network for the game
   only, and points ALL.Net and Banapassport requests (WinHTTP) at the local server;
 - patches a few checks in memory (camera, card vendor, first network authentication), each one
-  only after checking the original bytes, so another build of the game is left alone;
+  only after checking the original bytes, so another build of the game is left alone; with
+  **Camera** enabled on Wine it instead supplies a Media Foundation camera device over the local
+  v4l2 feeder;
 - adds the options: promo items, narrator, fast boot, skip NOTICE, the card window hook and the pause combo.
 
 On Linux the game runs through Wine with DXVK in a prefix of its own. The build step copies your

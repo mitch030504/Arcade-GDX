@@ -739,6 +739,22 @@ class MainWindow(QMainWindow):
         self.focus.setChecked(self.cfg.getint("General", "InputOnlyWhenFocused", fallback=1) == 1)
         self.focus.toggled.connect(self.on_opt)
         ol.addWidget(self.focus, 2, 0, 1, 3)
+        self.cam = QCheckBox(tx("Usar a câmera do PC (NamCam)"))
+        self.cam.setToolTip(tx("No Linux/Wine usa a câmera do seu PC como a NamCam do gabinete (precisa do ffmpeg)"))
+        self.cam.setChecked(self.cfg.getint("General", "Camera", fallback=0) == 1)
+        self.cam.toggled.connect(self.on_opt)
+        ol.addWidget(self.cam, 3, 0, 1, 3)
+        self.cam_rot = QComboBox()
+        for val in (0, 90, 180, 270):
+            self.cam_rot.addItem(f"{val}°", val)
+        cur = self.cfg.getint("Camera", "Rotation", fallback=0)
+        self.cam_rot.setCurrentIndex(max(0, self.cam_rot.findData(cur)))
+        self.cam_rot.currentIndexChanged.connect(self.on_opt)
+        ol.addWidget(QLabel(tx("Girar câmera")), 4, 0); ol.addWidget(self.cam_rot, 4, 1)
+        self.cam_mirror = QCheckBox(tx("Espelhar câmera"))
+        self.cam_mirror.setChecked(self.cfg.getint("Camera", "Mirror", fallback=0) == 1)
+        self.cam_mirror.toggled.connect(self.on_opt)
+        ol.addWidget(self.cam_mirror, 5, 0, 1, 3)
         self.on_opt(init=True)
         side.addWidget(opt)
 
@@ -833,7 +849,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Card", "Banapass", "Options"):
+        for s in ("General", "Bindings", "Analog", "Camera", "Card", "Banapass", "Options"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):
@@ -842,6 +858,13 @@ class MainWindow(QMainWindow):
         self.cfg.set("Analog", "DeadzonePercent", str(self.dead.value()))
         self.cfg.set("Analog", "KeyboardSteerSpeed", str(self.speed.value()))
         self.cfg.set("General", "InputOnlyWhenFocused", "1" if self.focus.isChecked() else "0")
+        if hasattr(self, "cam"):
+            self.cfg.set("General", "Camera", "1" if self.cam.isChecked() else "0")
+            if not self.cfg.has_section("Camera"): self.cfg.add_section("Camera")
+            if not self.cfg.has_option("Camera", "Device"): self.cfg.set("Camera", "Device", "/dev/video0")
+            if not self.cfg.has_option("Camera", "Port"): self.cfg.set("Camera", "Port", "9202")
+            self.cfg.set("Camera", "Rotation", str(self.cam_rot.currentData()))
+            self.cfg.set("Camera", "Mirror", "1" if self.cam_mirror.isChecked() else "0")
         if hasattr(self, "opts"):
             for k, cb in self.opts.items(): self.cfg.set("Options", k, "1" if cb.isChecked() else "0")
         if hasattr(self, "v_mode"):
@@ -885,6 +908,7 @@ class MainWindow(QMainWindow):
             return
         for key, r in self.rows.items(): r.set_bindings(parse_list(DEFAULTS[key]))
         self.dead.setValue(12); self.speed.setValue(6); self.focus.setChecked(True)
+        self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(False)
         self.save()
 
     # -------------------------------------------------- helper
