@@ -31,6 +31,7 @@
 #define CAM_BYTES (CAM_STRIDE * CAM_H)
 
 typedef struct CamSource CamSource;
+static ULONG WINAPI st_release(void *This);
 typedef struct CamStream CamStream;
 
 typedef struct { void **vt; LONG ref; } CamAct;
@@ -40,6 +41,7 @@ struct CamSource {
     IMFPresentationDescriptor *pd;
     IMFStreamDescriptor *sd;
     CamStream *stream;
+    int started;
 };
 struct CamStream {
     void **vt; LONG ref;
@@ -205,6 +207,7 @@ static ULONG WINAPI src_release(void *This)
         if (s->evq) IMFMediaEventQueue_Release(s->evq);
         if (s->pd) IMFPresentationDescriptor_Release(s->pd);
         if (s->sd) IMFStreamDescriptor_Release(s->sd);
+        if (s->stream) st_release(s->stream);   /* owns it (D6) */
         free(s);
     }
     return (ULONG)r;
@@ -229,7 +232,7 @@ static HRESULT WINAPI src_characteristics(void *This, DWORD *out)
 {
     (void)This;
     if (!out) return E_POINTER;
-    *out = MFMEDIASOURCE_IS_LIVE;
+    *out = MFMEDIASOURCE_IS_LIVE | MFMEDIASOURCE_CAN_PAUSE;
     return S_OK;
 }
 static HRESULT WINAPI src_create_pd(void *This, IMFPresentationDescriptor **out)
@@ -245,21 +248,27 @@ static HRESULT WINAPI src_start(void *This, IMFPresentationDescriptor *pd,
 {
     CamSource *s = This;
     (void)pd; (void)fmt; (void)pos;
-    IMFMediaEventQueue_QueueEventParamUnk(s->evq, MENewStream, &GUID_NULL, S_OK,
-                                         (IUnknown *)s->stream);
+    if (!s->started) {
+        IMFMediaEventQueue_QueueEventParamUnk(s->evq, MENewStream, &GUID_NULL, S_OK,
+                                             (IUnknown *)s->stream);
+        s->started = 1;
+    }
     IMFMediaEventQueue_QueueEventParamVar(s->evq, MESourceStarted, &GUID_NULL, S_OK, NULL);
-    IMFMediaEventQueue_QueueEventParamVar(s->evq, MEStreamStarted, &GUID_NULL, S_OK, NULL);
+    /* Stream events belong on the stream's own event queue. */
+    IMFMediaEventQueue_QueueEventParamVar(s->stream->evq, MEStreamStarted, &GUID_NULL, S_OK, NULL);
     return S_OK;
 }
 static HRESULT WINAPI src_stop(void *This)
 {
-    return IMFMediaEventQueue_QueueEventParamVar(((CamSource *)This)->evq, MESourceStopped,
-                                                 &GUID_NULL, S_OK, NULL);
+    CamSource *s = This;
+    IMFMediaEventQueue_QueueEventParamVar(s->stream->evq, MEStreamStopped, &GUID_NULL, S_OK, NULL);
+    return IMFMediaEventQueue_QueueEventParamVar(s->evq, MESourceStopped, &GUID_NULL, S_OK, NULL);
 }
 static HRESULT WINAPI src_pause(void *This)
 {
-    return IMFMediaEventQueue_QueueEventParamVar(((CamSource *)This)->evq, MESourcePaused,
-                                                 &GUID_NULL, S_OK, NULL);
+    CamSource *s = This;
+    IMFMediaEventQueue_QueueEventParamVar(s->stream->evq, MEStreamPaused, &GUID_NULL, S_OK, NULL);
+    return IMFMediaEventQueue_QueueEventParamVar(s->evq, MESourcePaused, &GUID_NULL, S_OK, NULL);
 }
 static HRESULT WINAPI src_shutdown(void *This)
 {
