@@ -11,6 +11,18 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 [Visual C++ 2010 Redistributable **x86**](https://www.microsoft.com/download/details.aspx?id=26999) and the
 [DirectX End-User Runtime (June 2010)](https://www.microsoft.com/download/details.aspx?id=8109). See the README for everything else.
 
+### Controller fixes (next release, fork)
+- **Steam Controller (2026) on the Linux windows**: the settings, card and pause windows use SDL3 when
+  it is installed, so the paddles, touchpad click and misc buttons work, not only Steam Input's virtual
+  Xbox pad. evdev stays as the fallback when SDL3 is absent or sees nothing. Controllers connected or
+  removed while a window is open are picked up, and a dead `/dev/input` node no longer keeps a slot.
+- **Wheel and joystick buttons on Linux** are read as evdev `BTN_*` codes instead of Windows joystick
+  numbers, so wheel bindings land on the button you pressed (paddle shifters count as LB/RB).
+- **The controller list** in Controls & Banapass shows each winmm device's USB VID:PID (and names the
+  Steam Controller), and an XInput pad is no longer also listed as a generic joystick.
+- **Tests**: host tests for `agdx/gamepad.py` (edge semantics, hotplug add/remove, keyboard-only
+  devices ignored, button mapping, dedupe, a fake SDL3 backend) run without controllers or hardware.
+
 ### Fixed in 1.0.18: saved progress loads again
 - **"This card has been saved on an updated version of the game"** ([#16](https://github.com/MrPinguimBr/Arcade-GDX/issues/16),
   [#17](https://github.com/MrPinguimBr/Arcade-GDX/issues/17)): the game saved your progress, but the local server sent it

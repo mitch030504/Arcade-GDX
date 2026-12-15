@@ -123,6 +123,15 @@ To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; nav
 PlayStation controllers (DualSense, DualShock 4) work like an Xbox pad without DS4Windows or Steam Input:
 Cross = A, Circle = B, Square = X, Triangle = Y, Options = Start, Create = Back.
 
+Steam Controllers (2026, through the USB puck) work on the Linux windows through **SDL3** when it is
+installed: the paddles, touchpad click and misc buttons are mapped too (left/right paddle = LB/RB,
+touchpad click = A, misc buttons = Start/Back/LB/RB), and a controller plugged in or removed while a
+window is open is picked up without restarting it. Without SDL3 the windows fall back to evdev, where
+Steam Input's virtual Xbox pad is the only view of the controller. In-game under Wine the standard
+controls work through Wine's own SDL backend; Steam Input's paddle/touchpad remaps only reach the game
+on native Windows. If SDL3 does not see the controller, check that your user can read the puck's
+`/dev/hidraw*` node (`ls -l /dev/hidraw*`; Steam's udev rules normally grant it).
+
 ## Banapass cards
 
 - Cards are JSON files in `recompdata/cards/`. Create, rename, delete, import and export them in

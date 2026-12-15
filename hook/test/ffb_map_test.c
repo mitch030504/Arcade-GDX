@@ -46,6 +46,17 @@ int main(void)
     ffb_map(-50, -13, -13, -999, 100, &m);
     assert(m.constant == -1500 && m.spring == 5000 && m.vibration == 0);
 
+    // [Force] Sign changes only the direction of the force byte; the spring
+    // still follows the wheel position and the side is clamped.
+    ffb_map_with_side(1023, 0, 127, 0, 100, -1, &m);
+    assert(m.constant == -7000 && m.spring == 4990);
+    ffb_map_with_side(1023, 0, 127, 0, 100, 1, &m);
+    assert(m.constant == 7000);
+    ffb_map_with_side(1023, 0, 127, 0, 100, 9, &m);
+    assert(m.constant == 7000);
+    ffb_map_with_side(1023, 0, 127, 0, 100, 0, &m);
+    assert(m.constant == 0 && m.spring == 4990);
+
     puts("ffb_map: all cases OK");
     return 0;
 }

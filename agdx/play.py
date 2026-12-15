@@ -139,6 +139,13 @@ def play(lang=None, extra=()):
             print("The English translation isn't downloaded yet: build again to get it.", flush=True)
     prepare.install_loader()
     clear_boot_limit()
+    # A previous crash/kill while a popup was open could leave the FFB stop
+    # handshake behind; clear it before starting a new game.
+    for name in ("mkdx_ffb.stop", "mkdx_ffb.stopped"):
+        try:
+            os.remove(os.path.join(paths.GAME, name))
+        except OSError:
+            pass
     if paths.WINDOWS:
         missing = prepare.missing_windows_runtimes()
         if missing:

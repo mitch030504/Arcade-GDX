@@ -58,8 +58,8 @@ int main(void) {
             JOYCAPSA *c = &caps[i];
             printf("%s{\"i\":%d,\"name\":", first ? "" : ",", i);
             json_str(c->szPname);
-            printf(",\"na\":%u,\"nb\":%u,\"axes\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"b\":%lu,\"pov\":%ld}",
-                c->wNumAxes, c->wNumButtons,
+            printf(",\"na\":%u,\"nb\":%u,\"mid\":%u,\"pid\":%u,\"axes\":[%.3f,%.3f,%.3f,%.3f,%.3f,%.3f],\"b\":%lu,\"pov\":%ld}",
+                c->wNumAxes, c->wNumButtons, c->wMid, c->wPid,
                 norm(st.dwXpos, c->wXmin, c->wXmax), norm(st.dwYpos, c->wYmin, c->wYmax),
                 norm(st.dwZpos, c->wZmin, c->wZmax), norm(st.dwRpos, c->wRmin, c->wRmax),
                 norm(st.dwUpos, c->wUmin, c->wUmax), norm(st.dwVpos, c->wVmin, c->wVmax),

@@ -99,6 +99,7 @@ static DWORD WINAPI prompt_thread(LPVOID p) {
             card_armed = 0;
             if (GetPrivateProfileIntA("Options", "CardPicker", 1, g_ini)) {
                 hlog("Banapass: o jogo pediu o cartao, abrindo a janela de escolha");
+                ffb_stop();                         // the host suspends the game while the window is open
                 server_notify("/mkdx/cardprompt");
             } else hlog("Banapass: o jogo pediu o cartao");
         }

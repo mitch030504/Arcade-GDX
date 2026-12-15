@@ -10,6 +10,8 @@
 //   JOY<id>:POV_UP/DOWN/LEFT/RIGHT
 // O arquivo é relido automaticamente quando muda (o configurador aplica na hora).
 #include "hook.h"
+#include "input_map.h"
+#include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
@@ -24,24 +26,35 @@ enum { A_STEER, A_STEER_L, A_STEER_R, A_GAS, A_BRAKE, A_ITEM, A_START, A_COIN, A
 static const char *anames[A_COUNT] = { "Steer", "SteerLeft", "SteerRight", "Gas", "Brake", "Item", "Start", "Coin",
     "Test", "Service", "Card", "Up", "Down", "Left", "Right", "Button1", "Button2", "Button3", "Mario" };
 static const char *adef[A_COUNT] = {
-    "PAD:LX", "KEY:LEFT", "KEY:RIGHT", "KEY:UP, PAD:RT", "KEY:DOWN, PAD:LT", "KEY:SPACE, PAD:A", "KEY:ENTER, PAD:START",
+    "PAD:LX, JOY0:A1", "KEY:LEFT", "KEY:RIGHT", "KEY:UP, PAD:RT, JOY0:A2~", "KEY:DOWN, PAD:LT, JOY0:A3~",
+    "KEY:SPACE, PAD:A", "KEY:ENTER, PAD:START",
     "KEY:5, PAD:BACK", "KEY:F1", "KEY:F2", "KEY:F3, PAD:LB", "KEY:W, PAD:DPAD_UP", "KEY:S, PAD:DPAD_DOWN",
     "KEY:A, PAD:DPAD_LEFT", "KEY:D, PAD:DPAD_RIGHT", "KEY:Q, PAD:B", "", "KEY:R, PAD:Y", "KEY:E, PAD:X" };
 
 enum { BT_KEY, BT_PADBTN, BT_PADAXIS, BT_JOYBTN, BT_JOYAXIS, BT_JOYPOV };
 // modo de eixo: 0 = meio-eixo (+/-), 1 = curso completo (pedal), 2 = eixo inteiro (volante)
-typedef struct { int type, dev, idx, dir, mode; } binding;
+typedef struct { int type, dev, idx, dir, mode, is_default; } binding;
 #define MAXB 8
 static binding binds[A_COUNT][MAXB];
 static int nbinds[A_COUNT];
 
+enum { PEDALS_SEPARATE, PEDALS_COMBINED };
 static int ch_steer, ch_gas, ch_brake, deadzone_pct, steer_sens, only_focus, inv_gas, inv_brake;
+static int pedal_mode, combined_joy, combined_axis, combined_invert, combined_rest_set;
+static float combined_rest;
+static int prefer_wheel, input_log, has_wheel;
 static int map_byte[A_COUNT], map_bit[A_COUNT];
 static FILETIME ini_time;
 static CRITICAL_SECTION cfg_cs; static int sony_pads = -1;
 static int cfg_cs_init;
 
 int cfg_int(const char *sec, const char *key, int def) { return GetPrivateProfileIntA(sec, key, def, g_ini); }
+
+static void trim(char *s);
+static void cfg_str(const char *sec, const char *key, const char *def, char *out, int n) {
+    GetPrivateProfileStringA(sec, key, def, out, n, g_ini);
+    trim(out);
+}
 
 static int vk_from_name(const char *s) {
     static const struct { const char *n; int vk; } t[] = {
@@ -113,7 +126,11 @@ static int parse_binding(const char *in, binding *b) {
             char *p = v + 1; while (isdigit((unsigned char)*p)) p++;
             if (*p == '+') b->mode = 0;
             else if (*p == '-') { b->mode = 0; b->dir = -1; }
-            else if (*p == '~') { b->mode = 1; if (p[1] == '-') b->dir = -1; }
+            else if (*p == '~') {
+                b->mode = 1;
+                if (p[1] == '-') b->dir = -1;
+                else if (p[1] == '+') b->dir = 2;
+            }
             else { b->mode = 2; if (*p == '!') b->dir = -1; }
             return b->idx >= 0 && b->idx < 6;
         }
@@ -123,10 +140,15 @@ static int parse_binding(const char *in, binding *b) {
 
 static void load_bindings(void) {
     for (int a = 0; a < A_COUNT; a++) {
-        char v[512]; GetPrivateProfileStringA("Bindings", anames[a], adef[a], v, sizeof v, g_ini);
+        char v[512]; GetPrivateProfileStringA("Bindings", anames[a], "", v, sizeof v, g_ini);
+        int is_default = 0;
+        if (!v[0]) { strncpy(v, adef[a], sizeof v - 1); v[sizeof v - 1] = 0; is_default = 1; }
         nbinds[a] = 0;
         for (char *t = strtok(v, ","); t && nbinds[a] < MAXB; t = strtok(NULL, ","))
-            if (parse_binding(t, &binds[a][nbinds[a]])) nbinds[a]++;
+            if (parse_binding(t, &binds[a][nbinds[a]])) {
+                binds[a][nbinds[a]].is_default = is_default;
+                nbinds[a]++;
+            }
     }
 }
 
@@ -135,9 +157,34 @@ void config_load(void) {
     EnterCriticalSection(&cfg_cs);
     load_bindings();
     sony_pads = -1;
-    ch_steer = cfg_int("Analog", "SteerChannel", 0);
-    ch_gas = cfg_int("Analog", "GasChannel", 1);
-    ch_brake = cfg_int("Analog", "BrakeChannel", 2);
+    int sc = cfg_int("Analog", "SteerChannel", 0);
+    int gc = cfg_int("Analog", "GasChannel", 1);
+    int bc = cfg_int("Analog", "BrakeChannel", 2);
+    if (sc < 0 || sc > 7 || gc < 0 || gc > 7 || bc < 0 || bc > 7 ||
+        sc == gc || sc == bc || gc == bc) {
+        hlog("config: canais analogicos invalidos (volante=%d acelerador=%d freio=%d); usando 0,1,2", sc, gc, bc);
+        sc = 0; gc = 1; bc = 2;
+    }
+    ch_steer = sc; ch_gas = gc; ch_brake = bc;
+    {
+        char pm[32]; cfg_str("Analog", "PedalMode", "separate", pm, sizeof pm);
+        pedal_mode = !_stricmp(pm, "combined") ? PEDALS_COMBINED : PEDALS_SEPARATE;
+        combined_joy = cfg_int("Analog", "CombinedJoystick", 0);
+        if (combined_joy < 0 || combined_joy > 15) combined_joy = 0;
+        combined_axis = cfg_int("Analog", "CombinedAxis", 2) - 1;
+        if (combined_axis < 0 || combined_axis > 5) combined_axis = 1;
+        combined_invert = cfg_int("Analog", "CombinedInvert", 0) ? 1 : 0;
+        char cr[32]; cfg_str("Analog", "CombinedRest", "auto", cr, sizeof cr);
+        combined_rest_set = 0;
+        if (_stricmp(cr, "auto") && *cr) {
+            char *end = NULL; float v = strtof(cr, &end);
+            if (end && end != cr && *end == 0 && v >= -1.f && v <= 1.f) {
+                combined_rest = v; combined_rest_set = 1;
+            }
+        }
+    }
+    prefer_wheel = cfg_int("General", "PreferWheel", 1) ? 1 : 0;
+    input_log = cfg_int("Debug", "InputLog", 0) ? 1 : 0;
     deadzone_pct = cfg_int("Analog", "DeadzonePercent", 12);
     steer_sens = cfg_int("Analog", "KeyboardSteerSpeed", 6);
     only_focus = cfg_int("General", "InputOnlyWhenFocused", 1);
@@ -161,7 +208,9 @@ void config_load(void) {
     if (GetFileAttributesExA(g_ini, GetFileExInfoStandard, &fa)) ini_time = fa.ftLastWriteTime;
     LeaveCriticalSection(&cfg_cs);
     int n = 0; for (int a = 0; a < A_COUNT; a++) n += nbinds[a];
-    hlog("config: %d bindings carregados (volante=ch%d acelerador=ch%d freio=ch%d)", n, ch_steer, ch_gas, ch_brake);
+    hlog("config: %d bindings carregados (volante=ch%d acelerador=ch%d freio=ch%d pedal=%s)",
+         n, ch_steer, ch_gas, ch_brake,
+         pedal_mode == PEDALS_COMBINED ? "combined" : "separate");
 }
 
 static void maybe_reload(void) {
@@ -180,6 +229,45 @@ static void maybe_reload(void) {
 typedef struct { int ok; JOYCAPSA caps; JOYINFOEX st; DWORD polled; } joy_t;
 static joy_t joys[16];
 static DWORD joys_caps_time;
+static int joy_have_caps[16];
+static int joy_rest_ok[16], joy_cal_ok[16];
+static float joy_rest[16][6], joy_centre[16][6], joy_min[16][6], joy_max[16][6];
+
+static void joy_reset_cal(int id) {
+    if (id < 0 || id >= 16) return;
+    joy_have_caps[id] = 0;
+    joy_rest_ok[id] = 0;
+    joy_cal_ok[id] = 0;
+}
+
+static float joy_axis(int id, int k);
+
+static void joy_update_cal(int id) {
+    if (joy_rest_ok[id]) {
+        for (int k = 0; k < 6; k++) {
+            float v = joy_axis(id, k);
+            if (v < joy_min[id][k]) joy_min[id][k] = v;
+            if (v > joy_max[id][k]) joy_max[id][k] = v;
+            /* Keep the initial rest sample as the centre until both sides of
+             * the wheel have been seen near full lock; a partial one-sided
+             * excursion must not drag the midpoint (and make rest read off
+             * centre). Only then is the observed midpoint trustworthy. */
+            if (joy_min[id][k] < -0.5f && joy_max[id][k] > 0.5f) {
+                joy_centre[id][k] = (joy_max[id][k] + joy_min[id][k]) * 0.5f;
+                joy_cal_ok[id] = 1;
+            }
+        }
+        return;
+    }
+    for (int k = 0; k < 6; k++) {
+        float v = joy_axis(id, k);
+        joy_rest[id][k] = input_pedal_rest(v);
+        joy_centre[id][k] = v;
+        joy_min[id][k] = v;
+        joy_max[id][k] = v;
+    }
+    joy_rest_ok[id] = 1;
+}
 
 static void joy_poll(int id) {
     if (id < 0 || id >= 16) return;
@@ -192,11 +280,20 @@ static void joy_poll(int id) {
     if (j->polled == now) return;
     j->polled = now;
     if (j->ok == -1 || !j->caps.wNumAxes) {
+        int was = joy_have_caps[id];
         j->ok = joyGetDevCapsA(id, &j->caps, sizeof j->caps) == JOYERR_NOERROR;
+        if (!j->ok) { joy_reset_cal(id); return; }
+        if (!was) joy_reset_cal(id);
+        joy_have_caps[id] = 1;
     }
     if (!j->ok) return;
     j->st.dwSize = sizeof j->st; j->st.dwFlags = JOY_RETURNALL;
-    if (joyGetPosEx(id, &j->st) != JOYERR_NOERROR) j->ok = 0;
+    if (joyGetPosEx(id, &j->st) != JOYERR_NOERROR) {
+        j->ok = 0;
+        joy_reset_cal(id);
+        return;
+    }
+    joy_update_cal(id);
 }
 
 static float joy_axis(int id, int k) { // -1..1
@@ -278,6 +375,43 @@ static void sony_fill(void) {
     }
 }
 
+static float joy_axis_centred(int id, int k) {
+    float v = joy_axis(id, k);
+    if (id >= 0 && id < 16 && joy_rest_ok[id])
+        return input_centre_axis(v, joy_centre[id][k]);
+    return v;
+}
+
+static int joy_is_wheel(const joy_t *j) {
+    if (!j || j->ok != 1) return 0;
+    if (j->caps.wNumAxes < 2) return 0;
+    char n[40]; strncpy(n, j->caps.szPname, sizeof n - 1); n[sizeof n - 1] = 0;
+    for (char *c = n; *c; c++) *c = (char)tolower((unsigned char)*c);
+    if (strstr(n, "wheel") || strstr(n, "steer") || strstr(n, "racing") ||
+        strstr(n, "t150") || strstr(n, "g29") || strstr(n, "g920") ||
+        strstr(n, "g923") || strstr(n, "fanatec"))
+        return 1;
+    if (j->caps.wMid == 0x054C) return 0;               // PlayStation pads
+    if (strstr(n, "gamepad") || strstr(n, "controller") || strstr(n, "xbox") ||
+        strstr(n, "dualshock") || strstr(n, "dualsense"))
+        return 0;
+    /* Known wheel vendors, but generic "Wine joystick driver" names are shared
+     * with their gamepads: a wheel's winmm caps expose <= 4 axes. */
+    if (j->caps.wMid == 0x044F || j->caps.wMid == 0x046D ||
+        j->caps.wMid == 0x0EB7 || j->caps.wMid == 0x0F0D ||
+        j->caps.wMid == 0x0B65)
+        return j->caps.wNumAxes <= 4;
+    return 0;
+}
+
+static int detect_wheel(void) {
+    for (int id = 0; id < 16; id++) {
+        joy_poll(id);
+        if (joy_is_wheel(&joys[id])) return 1;
+    }
+    return 0;
+}
+
 static float pad_axis(const XST *x, int k) {
     switch (k) {
     case 0: return x->Gamepad.sThumbLX / 32767.f;
@@ -295,16 +429,16 @@ static float dz(float v) { // zona morta em meio-eixo 0..1
     return (v - d) / (1 - d);
 }
 
-// Curso do pedal na calibração do proprio jogo: repouso 0xA000, fundo 0xD000.
-static int pedal_u16(float v, int invert) {
-    if (v < 0) v = 0; else if (v > 1) v = 1;
-    if (invert) v = 1.f - v;
-    int u = 0xA000 + (int)(v * 12288.0f + .5f);   // 0x3000 = 12288
+// Curso do pedal na calibracao do proprio jogo: repouso 0xA000, fundo 0xD000.
+static int pedal_u16(float t, int invert) {
+    if (t < 0) t = 0; else if (t > 1) t = 1;
+    if (invert) t = 1.f - t;
+    int u = 0xA000 + (int)(t * 12288.0f + .5f);   // 0x3000 = 12288
     return u > 0xD000 ? 0xD000 : u;
 }
 
 // valor da binding: meio-eixo/curso/botão -> 0..1 ; eixo inteiro -> -1..1 (em *full)
-static float eval(const binding *b, int focused, float *full, int *has_full) {
+static float eval(const binding *b, int focused, float *full, int *has_full, int ignore_pad_full) {
     switch (b->type) {
     case BT_KEY: return (focused && (GetAsyncKeyState(b->idx) & 0x8000)) ? 1.f : 0.f;
     case BT_PADBTN:
@@ -314,8 +448,14 @@ static float eval(const binding *b, int focused, float *full, int *has_full) {
             if (!pads_ok[u] || (b->dev && b->dev - 1 != u)) continue;
             if (b->type == BT_PADBTN) { if (pads_st[u].Gamepad.wButtons & b->idx) best = 1; continue; }
             float v = pad_axis(&pads_st[u], b->idx);
-            if (b->mode == 2) { v *= b->dir; float a = fabsf(v) <= deadzone_pct / 100.f ? 0 : v; if (fabsf(a) > fabsf(*full)) { *full = a; *has_full = 1; } }
-            else { float h = b->idx >= 4 ? dz(v) : dz(v * b->dir); if (h > best) best = h; }
+            if (b->mode == 2) {
+                if (ignore_pad_full) continue;
+                float a = input_full_axis(v * b->dir, deadzone_pct / 100.f);
+                if (fabsf(a) > fabsf(*full)) { *full = a; *has_full = 1; }
+            } else {
+                float h = b->idx >= 4 ? dz(v) : dz(v * b->dir);
+                if (h > best) best = h;
+            }
         }
         return best;
     }
@@ -329,10 +469,25 @@ static float eval(const binding *b, int focused, float *full, int *has_full) {
     }
     case BT_JOYAXIS: {
         joy_poll(b->dev);
-        if (joys[b->dev & 15].ok != 1) return 0;
-        float v = joy_axis(b->dev & 15, b->idx);
-        if (b->mode == 2) { v *= b->dir; float a = fabsf(v) <= deadzone_pct / 100.f ? 0 : v; if (fabsf(a) > fabsf(*full)) { *full = a; *has_full = 1; } return 0; }
-        if (b->mode == 1) { float f = (v * b->dir + 1) / 2; return dz(f); }
+        int id = b->dev & 15;
+        if (joys[id].ok != 1) return 0;
+        float v = joy_axis(id, b->idx);
+        if (b->mode == 2) {
+            if (b->is_default && !joy_is_wheel(&joys[id]) && prefer_wheel) return 0;
+            if (ignore_pad_full && !joy_is_wheel(&joys[id]) && prefer_wheel && has_wheel) return 0;
+            float a = input_full_axis(joy_axis_centred(id, b->idx) * b->dir, deadzone_pct / 100.f);
+            if (fabsf(a) > fabsf(*full)) { *full = a; *has_full = 1; }
+            return 0;
+        }
+        if (b->mode == 1) {
+            /* Full-course pedals are rest-calibrated wheel axes. With
+             * PreferWheel on, do not let a gamepad/joystick duplicate drive
+             * the pedals from its stick; PreferWheel=0 allows any joystick. */
+            if (prefer_wheel && !joy_is_wheel(&joys[id])) return 0;
+            float rest = joy_rest_ok[id] ? joy_rest[id][b->idx] : input_pedal_rest(v);
+            int dir = b->dir == -1 ? -1 : b->dir == 2 ? 1 : 0;
+            return input_dz(input_pedal_travel_dir(v, rest, dir), deadzone_pct / 100.f);
+        }
         return dz(v * b->dir);
     }
     }
@@ -341,7 +496,12 @@ static float eval(const binding *b, int focused, float *full, int *has_full) {
 
 static float action(int a, int focused, float *full, int *has_full) {
     float best = 0, f = 0; int hf = 0;
-    for (int i = 0; i < nbinds[a]; i++) { float v = eval(&binds[a][i], focused, &f, &hf); if (v > best) best = v; }
+    int ignore_pad_full = prefer_wheel && has_wheel &&
+        (a == A_STEER || a == A_STEER_L || a == A_STEER_R);
+    for (int i = 0; i < nbinds[a]; i++) {
+        float v = eval(&binds[a][i], focused, &f, &hf, ignore_pad_full);
+        if (v > best) best = v;
+    }
     if (full) { *full = f; *has_full = hf; }
     return best;
 }
@@ -370,12 +530,28 @@ void input_poll(input_state *s) {
     static int kb_steer; // posição do volante pelo teclado (-32767..32767)
     for (int u = 0; u < 4; u++) pads_ok[u] = pXInputGetState && pXInputGetState(u, &pads_st[u]) == 0;
     sony_fill();
+    has_wheel = prefer_wheel && detect_wheel();
     int fg = only_focus ? foreground() : 1;
     float val[A_COUNT] = {0}; float steer_full = 0; int has_full = 0;
     for (int a = 0; a < A_COUNT; a++) {
         float f = 0; int hf = 0;
         val[a] = action(a, fg, &f, &hf);
         if (hf && fabsf(f) > fabsf(steer_full) && (a == A_STEER || a == A_STEER_L || a == A_STEER_R)) { steer_full = f; has_full = 1; }
+    }
+    if (pedal_mode == PEDALS_COMBINED) {
+        int id = combined_joy;
+        joy_poll(id);
+        if (joys[id].ok == 1 && combined_axis >= 0 && combined_axis < 6) {
+            float v = joy_axis(id, combined_axis);
+            float rest = combined_rest_set ? combined_rest
+                         : (joy_rest_ok[id] ? joy_rest[id][combined_axis] : input_pedal_rest(v));
+            float cg, cb;
+            input_combined_pedals(v, rest, combined_invert, &cg, &cb);
+            float g = input_dz(cg, deadzone_pct / 100.f);
+            float b = input_dz(cb, deadzone_pct / 100.f);
+            if (g > val[A_GAS]) val[A_GAS] = g;
+            if (b > val[A_BRAKE]) val[A_BRAKE] = b;
+        }
     }
     int on[A_COUNT];
     for (int a = 0; a < A_COUNT; a++) on[a] = val[a] > 0.5f;
@@ -432,7 +608,7 @@ void input_poll(input_state *s) {
         static int latch; static DWORD coin_since, coin_pulse_until; static int coin_sent;
         DWORD now = GetTickCount();
         int combo = on[A_START] && on[A_COIN];
-        if (combo && !latch) { latch = 1; server_notify("/mkdx/pause"); }
+        if (combo && !latch) { latch = 1; ffb_stop(); server_notify("/mkdx/pause"); }
         if (latch) {
             if (!on[A_START] && !on[A_COIN]) latch = 0;
             on[A_START] = 0; on[A_COIN] = 0; coin_since = 0; coin_sent = 1;
@@ -465,8 +641,27 @@ void input_poll(input_state *s) {
     if (sv < 0x0FFE) sv = 0x0FFE; else if (sv > 0xF000) sv = 0xF000;
     int gv = pedal_u16(val[A_GAS], inv_gas), bv = pedal_u16(val[A_BRAKE], inv_brake);
     for (int k = 0; k < 8; k++) s->analog[k] = 0x7FFF;
-    s->analog[ch_steer & 7] = sv;
-    s->analog[ch_gas & 7] = gv;
-    s->analog[ch_brake & 7] = bv;
+    s->analog[ch_steer] = sv;
+    s->analog[ch_gas] = gv;
+    s->analog[ch_brake] = bv;
+    if (input_log) {
+        static DWORD log_at;
+        DWORD now = GetTickCount();
+        if (now - log_at >= 1000) {
+            log_at = now;
+            char buf[512]; int off = 0;
+            off += snprintf(buf + off, sizeof buf - off, "input: steer=%d gas=%d brake=%d wheel=%d",
+                            steer, gv, bv, has_wheel);
+            for (int id = 0; id < 16 && off < (int)sizeof buf - 80; id++) {
+                joy_poll(id);
+                if (joys[id].ok != 1) continue;
+                off += snprintf(buf + off, sizeof buf - off, " joy%d[", id);
+                for (int k = 0; k < 6 && off < (int)sizeof buf - 30; k++)
+                    off += snprintf(buf + off, sizeof buf - off, "%s%.2f", k ? "," : "", joy_axis(id, k));
+                off += snprintf(buf + off, sizeof buf - off, "]");
+            }
+            hlog("%s", buf);
+        }
+    }
     LeaveCriticalSection(&cfg_cs);
 }

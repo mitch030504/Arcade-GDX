@@ -1,5 +1,6 @@
 // DirectInput: the game doesn't see the controllers the loader already reads (issue #4).
 #include "hook.h"
+#include "ffb_logic.h"
 #define COBJMACROS
 #include <dinput.h>
 #include <string.h>
@@ -22,6 +23,7 @@ static DWORD xin_ids[16]; static int n_xin;     // MAKELONG(VID, PID) of the XIn
 // own (exclusive) wheel device, which ffb.c then borrows for effects.
 static int ffb_keep_wheel;
 static IDirectInputDevice8W * volatile g_game_dev;
+static int g_game_dev_score;
 
 static void find_xinput_devices(void) {
     UINT n = 0;
@@ -63,9 +65,7 @@ static BOOL CALLBACK filter_cb(const void *inst, void *ref) {
     DWORD t = *(const DWORD *)((const uint8_t *)inst + 36) & 0xff;   // DIDEVICEINSTANCE.dwDevType
     DWORD prod = *(const DWORD *)((const uint8_t *)inst + 20);
     int subtype = t;   /* low byte of dwDevType: 0x16 driving, 0x17 flight */
-    int wheel = ffb_keep_wheel && (subtype == 0x16 || subtype == 0x17 ||
-                                  LOWORD(prod) == 0x044F || LOWORD(prod) == 0x046D ||
-                                  LOWORD(prod) == 0x0EB7 || LOWORD(prod) == 0x0F0D);
+    int wheel = ffb_keep_wheel && ffb_device_tier(subtype, LOWORD(prod), NULL) == FFB_DEV_WHEEL;
     if (t >= 0x14 && t <= 0x18 && !wheel && loader_reads(inst)) {     // joystick, gamepad, wheel, flight, 1st person
         static int said;
         if (said++ < 8) hlog("DirectInput: controle %08lx escondido do jogo (o loader le e envia pela JVS)",
@@ -92,7 +92,8 @@ static void dev_lock(void) { InitOnceExecuteOnce(&g_dev_once, dev_cs_init, NULL,
 static void dev_unlock(void) { LeaveCriticalSection(&g_dev_cs); }
 
 // The game creates its wheel device exclusively; a second device from the
-// loader can never acquire it. Keep the game's own device instead.
+// loader can never acquire it. Keep the game's own device instead, and never
+// let a later gamepad/joystick replace a wheel.
 static HRESULT WINAPI h_CreateDevice(IDirectInput8W *self, REFGUID guid,
                                     IDirectInputDevice8W **out, IUnknown *outer) {
     HRESULT hr = o_CreateDevice(self, guid, out, outer);
@@ -101,14 +102,37 @@ static HRESULT WINAPI h_CreateDevice(IDirectInput8W *self, REFGUID guid,
         caps.dwSize = sizeof caps;
         if (SUCCEEDED(IDirectInputDevice8_GetCapabilities(*out, &caps)) &&
             (caps.dwFlags & DIDC_FORCEFEEDBACK)) {
+            DIDEVICEINSTANCEW inst;
             IDirectInputDevice8W *old;
-            IDirectInputDevice8_AddRef(*out);
+            int score = 0, old_score, stored = 0;
+
+            memset(&inst, 0, sizeof inst);
+            inst.dwSize = sizeof inst;
+            if (SUCCEEDED(IDirectInputDevice8_GetDeviceInfo(*out, &inst))) {
+                char name[128] = "";
+                WideCharToMultiByte(CP_ACP, 0, inst.tszProductName, -1, name, sizeof name, NULL, NULL);
+                score = ffb_device_score(1, (int)(inst.dwDevType & 0xFF),
+                                         (unsigned)inst.guidProduct.Data1, name);
+                hlog("dinput: candidato FFB \"%s\" tipo %02lx vid %04x score %d",
+                     name, (unsigned long)(inst.dwDevType & 0xFF),
+                     (unsigned)(inst.guidProduct.Data1 & 0xFFFF), score);
+            }
             dev_lock();
             old = g_game_dev;
-            g_game_dev = *out;
+            old_score = g_game_dev_score;
+            if (!old || score > old_score) {
+                IDirectInputDevice8_AddRef(*out);
+                g_game_dev = *out;
+                g_game_dev_score = score;
+                stored = 1;
+            }
             dev_unlock();
-            if (old) IDirectInputDevice8_Release(old);
-            hlog("dinput: volante do jogo capturado %p (FFB)", *out);
+            if (stored) {
+                hlog("dinput: volante do jogo capturado %p (FFB, score %d)", *out, score);
+                if (old) IDirectInputDevice8_Release(old);
+            } else {
+                hlog("dinput: dispositivo FFB ignorado (score %d <= %d do capturado)", score, old_score);
+            }
         }
     }
     return hr;

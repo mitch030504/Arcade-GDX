@@ -11,6 +11,7 @@
 #include <string.h>
 #include "hook.h"
 #include "divlen.h"
+#include "ffb_logic.h"
 
 FILE *g_log;
 char g_dir[MAX_PATH];
@@ -117,14 +118,24 @@ static BOOL WINAPI h_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD rd, LPOVERL
     return o_ReadFile(h, buf, n, rd, ov);
 }
 
+static void str_force(const void *buf, DWORD n) {
+    FfbFrame f;
+    if (ffb_parse_frame(buf, n, &f)) ffb_update(f.pos_raw, f.vib, f.force, f.aux);
+}
+
 static BOOL WINAPI h_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD wr, LPOVERLAPPED ov) {
     if (h && h == g_jvs_handle) {
         jvs_write(buf, n);
         if (wr) *wr = n;
         return TRUE;
     }
-    if (h && h == g_str_handle) { static int said; if (said++ < 3) hlog("STR: WriteFile (sem Ex) de %d bytes", (int)n); }
-    return o_WriteFile(h, buf, n, wr, ov);
+    if (h && h == g_str_handle) {
+        static int said;
+        if (said++ < 3) hlog("STR: WriteFile (sem Ex) de %d bytes", (int)n);
+        str_force(buf, n);                       // some guests write the STR synchronously
+    } else return o_WriteFile(h, buf, n, wr, ov);
+    if (wr) *wr = n;
+    return TRUE;
 }
 
 static BOOL WINAPI h_CloseHandle(HANDLE h) {
@@ -210,8 +221,7 @@ static BOOL WINAPI h_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov
             hlog("STR <- %s", t); str_logged++;
         }
         // Modo 1: FF FF <pos lo> <pos hi6> <vib> 00 <force> 00 <aux> 00
-        if (n >= 10 && b[0] == 0xFF && b[1] == 0xFF)
-            ffb_update(b[2] | ((b[3] & 0x3F) << 8), b[4], b[6], (int8_t)b[8]);
+        str_force(b, n);
         complete_later(fn, ov, n);
         return TRUE;
     }
@@ -317,16 +327,16 @@ static void (WINAPI *o_ExitProcess)(UINT);
 static BOOL (WINAPI *o_TerminateProcess)(HANDLE, UINT);
 static void (__cdecl *o_exit)(int);
 static void (__cdecl *o_abort)(void);
-static void WINAPI h_ExitProcess(UINT c) { hlog("ExitProcess(%u) chamado de %p", c, __builtin_return_address(0)); ffb_stop(); o_ExitProcess(c); }
+static void WINAPI h_ExitProcess(UINT c) { hlog("ExitProcess(%u) chamado de %p", c, __builtin_return_address(0)); ffb_shutdown(); o_ExitProcess(c); }
 static BOOL WINAPI h_TerminateProcess(HANDLE h, UINT c) {
     if (h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) {
         hlog("TerminateProcess(%u) chamado de %p", c, __builtin_return_address(0));
-        ffb_stop();
+        ffb_shutdown();
     }
     return o_TerminateProcess(h, c);
 }
-static void __cdecl h_exit(int c) { hlog("exit(%d) chamado de %p", c, __builtin_return_address(0)); ffb_stop(); o_exit(c); }
-static void __cdecl h_abort(void) { hlog("abort() chamado de %p", __builtin_return_address(0)); ffb_stop(); o_abort(); }
+static void __cdecl h_exit(int c) { hlog("exit(%d) chamado de %p", c, __builtin_return_address(0)); ffb_shutdown(); o_exit(c); }
+static void __cdecl h_abort(void) { hlog("abort() chamado de %p", __builtin_return_address(0)); ffb_shutdown(); o_abort(); }
 
 void exit_hooks(HMODULE exe) {
     iat_hook(exe, "KERNEL32.dll", "ExitProcess", (void*)h_ExitProcess, (void**)&o_ExitProcess);

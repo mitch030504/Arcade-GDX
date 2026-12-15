@@ -4,6 +4,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 from . import paths
 
@@ -53,7 +54,38 @@ def _win_suspend(pid, stop):
         k32.CloseHandle(h)
 
 
+def _ffb_stop_file(stop):
+    """Tell the loader to drop wheel force before the game is suspended (or while a
+    card/pause window is open) and re-arm it when play resumes. The file lives in
+    the game folder, next to mkdxhook.ini, which the loader already knows. Wait
+    briefly for the loader's ack (`mkdx_ffb.stopped`) before SIGSTOP so the hook's
+    watchdog thread gets a chance to stop the motor while it is still running."""
+    flag = os.path.join(paths.GAME, "mkdx_ffb.stop")
+    ack = os.path.join(paths.GAME, "mkdx_ffb.stopped")
+    try:
+        if stop:
+            os.makedirs(paths.GAME, exist_ok=True)
+            try:
+                os.remove(ack)
+            except FileNotFoundError:
+                pass
+            with open(flag, "w", encoding="ascii") as f:
+                f.write("1\n")
+            deadline = time.monotonic() + 0.5
+            while time.monotonic() < deadline and not os.path.exists(ack):
+                time.sleep(0.01)
+        else:
+            for p in (flag, ack):
+                try:
+                    os.remove(p)
+                except FileNotFoundError:
+                    pass
+    except OSError:
+        pass
+
+
 def pause_game(stop):
+    _ffb_stop_file(stop)
     for pid in game_pids():
         try:
             if WINDOWS:

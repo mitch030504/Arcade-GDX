@@ -53,8 +53,8 @@ ACTIONS = [
     ]),
 ]
 DEFAULTS = {
-    "Steer": "PAD:LX", "SteerLeft": "KEY:LEFT", "SteerRight": "KEY:RIGHT", "Gas": "KEY:UP, PAD:RT",
-    "Brake": "KEY:DOWN, PAD:LT", "Item": "KEY:SPACE, PAD:A", "Start": "KEY:ENTER, PAD:START",
+    "Steer": "PAD:LX, JOY0:A1", "SteerLeft": "KEY:LEFT", "SteerRight": "KEY:RIGHT", "Gas": "KEY:UP, PAD:RT, JOY0:A2~",
+    "Brake": "KEY:DOWN, PAD:LT, JOY0:A3~", "Item": "KEY:SPACE, PAD:A", "Start": "KEY:ENTER, PAD:START",
     "Coin": "KEY:5, PAD:BACK", "Test": "KEY:F1", "Service": "KEY:F2", "Card": "KEY:F3, PAD:LB",
     "Up": "KEY:W, PAD:DPAD_UP", "Down": "KEY:S, PAD:DPAD_DOWN", "Left": "KEY:A, PAD:DPAD_LEFT",
     "Right": "KEY:D, PAD:DPAD_RIGHT", "Button1": "KEY:Q, PAD:B", "Button2": "", "Button3": "KEY:R, PAD:Y",
@@ -71,6 +71,40 @@ PAD_AXES = ["lx", "ly", "rx", "ry", "lt", "rt"]
 PAD_AXIS_PT = {"LX": "analógico esq. ↔", "LY": "analógico esq. ↕", "RX": "analógico dir. ↔", "RY": "analógico dir. ↕",
                "LT": "gatilho LT", "RT": "gatilho RT"}
 JOY_AXES = "XYZRUV"
+
+# winmm lists a device that XInput already exposes (the same pad twice). XInput has
+# no VID/PID of its own, so pair each XInput pad with at most one generic winmm entry.
+XINPUT_TWIN_NAMES = ("wine joystick driver", "x-box 360 pad", "xbox 360 controller",
+                     "controller (xbox 360 for windows)", "controller (xbox one for windows)")
+STEAM_NAMES = {(0x28DE, 0x1304): "Steam Controller", (0x28DE, 0x11FF): "Steam Input (virtual pad)"}
+
+
+def joy_label(j):
+    """The winmm device name, with a Steam friendly name and its USB VID:PID when the helper sends it."""
+    name = j.get("name") or "?"
+    mid, pid = j.get("mid"), j.get("pid")
+    if mid is None or pid is None or (mid == 0 and pid == 0):
+        return name
+    return f"{STEAM_NAMES.get((mid, pid), name)} ({mid:04x}:{pid:04x})"
+
+
+def is_xinput_twin(j):
+    n = (j.get("name") or "").strip().lower()
+    return n in XINPUT_TWIN_NAMES or n.startswith("controller (xbox") or n.startswith("xbox")
+
+
+def device_parts(pads, joys):
+    """One label per controller: XInput first, its winmm twin hidden, then the other joysticks."""
+    parts = ["🎮 " + tx("Controle {n} (XInput)", n=i + 1) for i in sorted(pads)]
+    hide = len(pads)
+    for i, j in sorted(joys.items()):
+        if hide and is_xinput_twin(j):
+            hide -= 1
+            continue
+        parts.append("🕹 " + tx("Joystick {i}: {name} — {na} eixos, {nb} botões",
+                                i=i, name=joy_label(j), na=j["na"], nb=j["nb"]))
+    return parts
+
 
 KEY_NAMES = {Qt.Key_Up: "UP", Qt.Key_Down: "DOWN", Qt.Key_Left: "LEFT", Qt.Key_Right: "RIGHT", Qt.Key_Space: "SPACE",
              Qt.Key_Return: "ENTER", Qt.Key_Enter: "ENTER", Qt.Key_Tab: "TAB", Qt.Key_Shift: "SHIFT",
@@ -129,21 +163,49 @@ def describe(b, joynames):
             num = "".join(c for c in vu[1:] if c.isdigit()); suf = vu[1 + len(num):]
             ax = JOY_AXES[int(num) - 1] if num and 1 <= int(num) <= 6 else num
             if suf.startswith("~"):
-                return tx("{who} eixo {ax} (pedal invertido)" if suf.endswith("-") else "{who} eixo {ax} (pedal)", who=who, ax=ax)
+                if suf.endswith("-"):
+                    return tx("{who} eixo {ax} (pedal, sentido −)", who=who, ax=ax)
+                if suf.endswith("+"):
+                    return tx("{who} eixo {ax} (pedal, sentido +)", who=who, ax=ax)
+                return tx("{who} eixo {ax} (pedal)", who=who, ax=ax)
             if suf == "+": return tx("{who} eixo {ax}", who=who, ax=ax) + " (+)"
             if suf == "-": return tx("{who} eixo {ax}", who=who, ax=ax) + " (−)"
             return tx("{who} eixo {ax}", who=who, ax=ax) + (tx(" (invertido)") if suf == "!" else "")
     return b
 
 
+def snap_pedal_rest(sample):
+    if sample < -0.65: return -1.0
+    if sample > 0.65: return 1.0
+    return max(-1.0, min(1.0, sample))
+
+
+def pedal_travel(v, rest, direction=0):
+    v = max(-1.0, min(1.0, v)); rest = max(-1.0, min(1.0, rest))
+    d = v - rest
+    if direction > 0 and d < 0: return 0.0
+    if direction < 0 and d > 0: return 0.0
+    if direction == 0:
+        span = (1.0 - rest) if d >= 0 else (rest + 1.0)
+        if span < 0.05: span = 1.0
+        return max(0.0, min(1.0, abs(d) / span))
+    span = (1.0 - rest) if direction > 0 else (rest + 1.0)
+    if span < 0.05: span = 1.0
+    return max(0.0, min(1.0, abs(d) / span))
+
+
 class InputState:
     """Estado atual vindo do helper + teclado da janela."""
     def __init__(self):
         self.pads, self.joys, self.keys = {}, {}, set()
+        self.jrest = {}
 
     def update(self, d):
         self.pads = {p["i"]: p for p in d.get("pads", [])}
         self.joys = {j["i"]: j for j in d.get("joys", [])}
+        for i, j in self.joys.items():
+            for k, v in enumerate(j.get("axes", [])):
+                self.jrest.setdefault((i, k), snap_pedal_rest(v))
 
     def eval(self, b, deadzone):
         """(valor 0..1, eixo inteiro -1..1 ou None) — mesma lógica do mkdxhook."""
@@ -168,7 +230,9 @@ class InputState:
                 if suf in ("+", "-"): best = max(best, half(x * (1 if suf == "+" else -1)))
                 else:
                     x = -x if suf == "!" else x
-                    if abs(x) > dz and (full is None or abs(x) > abs(full)): full = x
+                    if abs(x) > dz:
+                        x = (abs(x) - dz) / (1 - dz) * (-1 if x < 0 else 1)
+                        if full is None or abs(x) > abs(full): full = x
             return best, full
         if ku.startswith("JOY"):
             try: j = self.joys[int(ku[3:])]
@@ -184,15 +248,33 @@ class InputState:
                 return (1.0 if d else 0.0), None
             if vu.startswith("A"):
                 num = "".join(c for c in vu[1:] if c.isdigit()); suf = vu[1 + len(num):]
-                x = j["axes"][int(num) - 1]
+                k = int(num) - 1
+                x = j["axes"][k]
                 if suf.startswith("~"):
-                    x = -x if suf.endswith("-") else x
-                    return half((x + 1) / 2), None
+                    rest = self.jrest.get((int(ku[3:]), k), snap_pedal_rest(x))
+                    direction = -1 if suf.endswith("-") else (1 if suf.endswith("+") else 0)
+                    return half(pedal_travel(x, rest, direction)), None
                 if suf == "+": return half(x), None
                 if suf == "-": return half(-x), None
                 x = -x if suf == "!" else x
-                return 0.0, (x if abs(x) > dz else 0.0)
+                if abs(x) > dz:
+                    x = (abs(x) - dz) / (1 - dz) * (-1 if x < 0 else 1)
+                return 0.0, (x if abs(x) > 0 else 0.0)
         return 0.0, None
+
+
+def binding_for_joystick_axis(joy, axis, rest, delta, kind="analog"):
+    """Binding string for a captured joystick axis.
+    A pedal resting at an endpoint is a rest-aware full-course binding `~`.
+    A centred/combined pedal keeps its travel direction (`~+` / `~-`), so
+    capturing Gas then Brake on the same combined axis gives opposite halves
+    instead of the same binding twice."""
+    if kind == "steer":
+        return f"JOY{joy}:A{axis + 1}" + ("!" if delta < 0 else "")
+    if abs(rest) > 0.8:
+        return f"JOY{joy}:A{axis + 1}~"
+    # Any mid-range rest (0 or offset) keeps the rest calibration and direction.
+    return f"JOY{joy}:A{axis + 1}~" + ("+" if delta > 0 else "-")
 
 
 # ------------------------------------------------------------------ captura
@@ -281,12 +363,8 @@ class CaptureDialog(QDialog):
             for k in range(6):
                 d = j["axes"][k] - o["axes"][k]
                 if abs(d) < 0.6: continue
-                if self.kind == "steer":
-                    return f"JOY{i}:A{k + 1}" + ("" if d > 0 else "!")
                 rest = o["axes"][k]
-                if abs(rest) > 0.8:   # pedal que repousa numa ponta: curso completo
-                    return f"JOY{i}:A{k + 1}~" + ("" if rest < 0 else "-")
-                return f"JOY{i}:A{k + 1}" + ("+" if d > 0 else "-")
+                return binding_for_joystick_axis(i, k, rest, d, self.kind)
         return None
 
 
@@ -755,6 +833,21 @@ class MainWindow(QMainWindow):
         self.cam_mirror.setChecked(self.cfg.getint("Camera", "Mirror", fallback=0) == 1)
         self.cam_mirror.toggled.connect(self.on_opt)
         ol.addWidget(self.cam_mirror, 5, 0, 1, 3)
+        self.pedal_mode = QComboBox()
+        self.pedal_mode.addItem(tx("Pedais separados"), "separate")
+        self.pedal_mode.addItem(tx("Pedal combinado (um eixo)"), "combined")
+        pm = self.cfg.get("Analog", "PedalMode", fallback="separate").strip().lower()
+        self.pedal_mode.setCurrentIndex(max(0, self.pedal_mode.findData(pm)))
+        self.pedal_mode.currentIndexChanged.connect(self.on_opt)
+        ol.addWidget(QLabel(tx("Modo dos pedais")), 6, 0); ol.addWidget(self.pedal_mode, 6, 1)
+        self.combined_axis = QSpinBox(); self.combined_axis.setRange(1, 6)
+        self.combined_axis.setValue(self.cfg.getint("Analog", "CombinedAxis", fallback=2))
+        self.combined_axis.valueChanged.connect(self.on_opt)
+        ol.addWidget(QLabel(tx("Eixo do pedal combinado")), 7, 0); ol.addWidget(self.combined_axis, 7, 1)
+        self.prefer_wheel = QCheckBox(tx("Preferir volante a controle nos eixos"))
+        self.prefer_wheel.setChecked(self.cfg.getint("General", "PreferWheel", fallback=1) == 1)
+        self.prefer_wheel.toggled.connect(self.on_opt)
+        ol.addWidget(self.prefer_wheel, 8, 0, 1, 3)
         self.on_opt(init=True)
         side.addWidget(opt)
 
@@ -801,6 +894,21 @@ class MainWindow(QMainWindow):
         self.v_limit.toggled.connect(self.on_opt); self.v_vsync.toggled.connect(self.on_opt)
         self.v_mode.currentIndexChanged.connect(self.on_opt)
         side.addWidget(vg)
+
+        fg = QGroupBox(tx("Force feedback (volante)")); fl = QGridLayout(fg)
+        self.f_force = QCheckBox(tx("Ativar force feedback"))
+        self.f_force.setChecked(self.cfg.getint("Force", "Enabled", fallback=1) == 1)
+        self.f_force.toggled.connect(self.on_opt)
+        fl.addWidget(self.f_force, 0, 0, 1, 3)
+        self.f_gain = QSlider(Qt.Horizontal); self.f_gain.setRange(0, 100)
+        self.f_gain.setValue(self.cfg.getint("Force", "Gain", fallback=70))
+        self.f_gain_l = QLabel(); self.f_gain.valueChanged.connect(self.on_opt)
+        fl.addWidget(QLabel(tx("Força (ganho)")), 1, 0); fl.addWidget(self.f_gain, 1, 1); fl.addWidget(self.f_gain_l, 1, 2)
+        self.f_trace = QCheckBox(tx("Registrar quadros do FFB no log"))
+        self.f_trace.setChecked(self.cfg.getint("Force", "Trace", fallback=0) == 1)
+        self.f_trace.toggled.connect(self.on_opt)
+        fl.addWidget(self.f_trace, 2, 0, 1, 3)
+        side.addWidget(fg)
 
         lang = QGroupBox(tx("Idioma do jogo")); lg = QVBoxLayout(lang)
         self.rb_en = QRadioButton(tx("Inglês (EUA) — tradução de fãs MKDX-English-Mod"))
@@ -849,7 +957,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Camera", "Card", "Banapass", "Options"):
+        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):
@@ -858,6 +966,21 @@ class MainWindow(QMainWindow):
         self.cfg.set("Analog", "DeadzonePercent", str(self.dead.value()))
         self.cfg.set("Analog", "KeyboardSteerSpeed", str(self.speed.value()))
         self.cfg.set("General", "InputOnlyWhenFocused", "1" if self.focus.isChecked() else "0")
+        if hasattr(self, "prefer_wheel"):
+            self.cfg.set("General", "PreferWheel", "1" if self.prefer_wheel.isChecked() else "0")
+        if hasattr(self, "pedal_mode"):
+            self.cfg.set("Analog", "PedalMode", self.pedal_mode.currentData())
+            self.cfg.set("Analog", "CombinedAxis", str(self.combined_axis.value()))
+            # keep CombinedJoystick/CombinedRest if present; create defaults otherwise
+            if not self.cfg.has_option("Analog", "CombinedJoystick"):
+                self.cfg.set("Analog", "CombinedJoystick", "0")
+            if not self.cfg.has_option("Analog", "CombinedRest"):
+                self.cfg.set("Analog", "CombinedRest", "auto")
+        if hasattr(self, "f_force"):
+            if not self.cfg.has_section("Force"): self.cfg.add_section("Force")
+            self.cfg.set("Force", "Enabled", "1" if self.f_force.isChecked() else "0")
+            self.cfg.set("Force", "Gain", str(self.f_gain.value()))
+            self.cfg.set("Force", "Trace", "1" if self.f_trace.isChecked() else "0")
         if hasattr(self, "cam"):
             self.cfg.set("General", "Camera", "1" if self.cam.isChecked() else "0")
             if not self.cfg.has_section("Camera"): self.cfg.add_section("Camera")
@@ -901,6 +1024,7 @@ class MainWindow(QMainWindow):
     def on_opt(self, *_, init=False):
         self.dead_l.setText(f"{self.dead.value()}%")
         self.speed_l.setText(str(self.speed.value()))
+        if hasattr(self, "f_gain_l"): self.f_gain_l.setText(f"{self.f_gain.value()}%")
         if not init: self.save()
 
     def defaults(self):
@@ -909,6 +1033,11 @@ class MainWindow(QMainWindow):
         for key, r in self.rows.items(): r.set_bindings(parse_list(DEFAULTS[key]))
         self.dead.setValue(12); self.speed.setValue(6); self.focus.setChecked(True)
         self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(False)
+        if hasattr(self, "f_force"):
+            self.f_force.setChecked(True); self.f_gain.setValue(70); self.f_trace.setChecked(False)
+        if hasattr(self, "pedal_mode"):
+            self.pedal_mode.setCurrentIndex(max(0, self.pedal_mode.findData("separate")))
+            self.combined_axis.setValue(2); self.prefer_wheel.setChecked(True)
         self.save()
 
     # -------------------------------------------------- helper
@@ -960,9 +1089,7 @@ class MainWindow(QMainWindow):
         self.m_gas.set(vals["Gas"]); self.m_brake.set(vals["Brake"])
         for k, l in self.lamps.items(): l.set(vals[k] > 0.5)
         if self.helper_ok:
-            parts = ["🎮 " + tx("Controle {n} (XInput)", n=i + 1) for i in sorted(self.state.pads)]
-            parts += ["🕹 " + tx("Joystick {i}: {name} — {na} eixos, {nb} botões", i=i, name=j["name"], na=j["na"], nb=j["nb"])
-                      for i, j in sorted(self.state.joys.items())]
+            parts = device_parts(self.state.pads, self.state.joys)
             self.devices.setText(tx("Conectados:") + " " + (" · ".join(parts) if parts else tx("nenhum controle (só teclado)")))
 
     # -------------------------------------------------- idioma

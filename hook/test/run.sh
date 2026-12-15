@@ -1,0 +1,21 @@
+#!/bin/sh
+# Host tests of the pure parts of the hook (no Windows, no game, no wheel).
+#   sh hook/test/run.sh
+set -e
+cd "$(dirname "$0")/.."
+CC=${CC:-cc}
+OUT=${OUT:-out/test}
+mkdir -p "$OUT"
+
+$CC -O2 -Wall -Wextra -o "$OUT/ffb_map_test" src/ffb_map.c test/ffb_map_test.c
+$CC -O2 -Wall -Wextra -o "$OUT/ffb_logic_test" src/ffb_logic.c test/ffb_logic_test.c
+$CC -O2 -Wall -Wextra -o "$OUT/input_map_test" src/input_map.c test/input_map_test.c -lm
+$CC -O2 -Wall -Wextra -I src -o "$OUT/divlen_test" test/divlen_test.c
+$CC -O2 -Wall -Wextra -o "$OUT/camera_transform_test" src/camera_transform.c test/camera_transform_test.c
+
+"$OUT/ffb_map_test"
+"$OUT/ffb_logic_test"
+"$OUT/input_map_test"
+"$OUT/divlen_test"
+"$OUT/camera_transform_test"
+echo "hook/test: all host tests passed"
