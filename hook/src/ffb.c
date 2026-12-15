@@ -5,13 +5,16 @@
 // (hook.c parses it and calls ffb_update). This file turns that frame into
 // DirectInput effects on the first force-feedback wheel it finds.
 //
-// The mapping below is a documented choice, not a decoded cabinet unit: the
-// real torque units, gain and update rate are unknown. Every value is
-// clipped, never wrapped; effects stop on focus loss and re-acquire on the
-// next foreground frame; nothing is cached unless the driver accepted it.
+// The mapping lives in ffb_map.c and is a documented choice, not a decoded
+// cabinet unit: the real torque units, gain and update rate are unknown.
+// Every value is clipped, never wrapped; the idle 511 dead band keeps the spring
+// stopped; effects stop on focus loss or a >500 ms frame gap and re-acquire on
+// the next foreground frame; nothing is cached unless the driver accepted it.
+// "vibration" uses GUID_Sine at 20 Hz: DirectInput has no FF_RUMBLE effect.
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include "hook.h"
+#include "ffb_map.h"
 #include <dinput.h>
 
 static CRITICAL_SECTION g_cs;
@@ -22,7 +25,9 @@ static IDirectInputEffect *g_eff_const, *g_eff_spring, *g_eff_rumble;
 static DWORD g_axis = DIJOFS_X;
 static int g_state;                 // 0 = not tried, 1 = ready, -1 = retry later
 static DWORD g_retry_at;
-static int g_enabled = -1, g_gain;
+static int g_enabled = -1, g_gain, g_trace;
+static DWORD g_last_frame_ms;
+static int g_watch_started;
 static int g_borrowed;      /* the device belongs to the game, do not manage it */
 static int g_range_max = 32767;
 static DWORD g_last_ms;
@@ -88,13 +93,13 @@ static IDirectInputEffect *make_effect(const GUID *type, void *params, DWORD psi
     return eff;
 }
 
-static void eff_params(IDirectInputEffect *eff, void *params, DWORD psize) {
+static HRESULT eff_params(IDirectInputEffect *eff, void *params, DWORD psize) {
     DIEFFECT e;
     memset(&e, 0, sizeof e);
     e.dwSize = sizeof e;
     e.cbTypeSpecificParams = psize;
     e.lpvTypeSpecificParams = params;
-    IDirectInputEffect_SetParameters(eff, &e, DIEP_TYPESPECIFICPARAMS);
+    return IDirectInputEffect_SetParameters(eff, &e, DIEP_TYPESPECIFICPARAMS);
 }
 
 static void ffb_teardown(void) {
@@ -183,18 +188,41 @@ static int ffb_init(void) {
     g_eff_spring = make_effect(&GUID_Spring, &cd, sizeof cd);
     g_eff_rumble = make_effect(&GUID_Sine, &pe, sizeof pe);
     if (!g_eff_const && !g_eff_spring) { hlog("FFB: CreateEffect falhou"); ffb_teardown(); return 0; }
-    hlog("FFB: pronto (constante %d, mola %d, rumble %d), ganho %d%%",
+    hlog("FFB: pronto (constante %d, mola %d, vibracao %d), ganho %d%%",
          g_eff_const != NULL, g_eff_spring != NULL, g_eff_rumble != NULL, g_gain);
     return 1;
 }
 
-void ffb_stop(void) {
-    lock();
-    if (g_eff_const) { IDirectInputEffect_Stop(g_eff_const); }
-    if (g_eff_spring) { IDirectInputEffect_Stop(g_eff_spring); }
-    if (g_eff_rumble) { IDirectInputEffect_Stop(g_eff_rumble); }
+static void stop_effects_locked(void)
+{
+    if (g_eff_const) IDirectInputEffect_Stop(g_eff_const);
+    if (g_eff_spring) IDirectInputEffect_Stop(g_eff_spring);
+    if (g_eff_rumble) IDirectInputEffect_Stop(g_eff_rumble);
     g_const_run = g_spring_run = g_rumble_run = 0;
     g_const_val = g_rumble_val = g_spring_coef = g_spring_offset = -100000;
+}
+
+static DWORD WINAPI ffb_watchdog(LPVOID p)
+{
+    (void)p;
+    for (;;) {
+        Sleep(200);
+        lock();
+        if (g_state == 1 && g_last_frame_ms &&
+            (DWORD)(GetTickCount() - g_last_frame_ms) > 500 &&
+            (g_const_run || g_spring_run || g_rumble_run)) {
+            if (g_trace) hlog("FFB: watchdog parando efeitos (sem quadros ha >500 ms)");
+            stop_effects_locked();
+            if (g_dev && !g_borrowed) IDirectInputDevice8_Unacquire(g_dev);
+        }
+        unlock();
+    }
+    return 0;
+}
+
+void ffb_stop(void) {
+    lock();
+    stop_effects_locked();
     if (g_dev && !g_borrowed) IDirectInputDevice8_Unacquire(g_dev);
     unlock();
 }
@@ -205,9 +233,11 @@ void ffb_update(int pos, int vib, int force, int aux) {
     if (g_enabled < 0) {
         g_enabled = cfg_int("Force", "Enabled", 1);
         g_gain = clamp(cfg_int("Force", "Gain", 70), 0, 100);
+        g_trace = cfg_int("Force", "Trace", 0);
     }
     if (!g_enabled) { unlock(); return; }
     DWORD now = GetTickCount();
+    g_last_frame_ms = now;
     if (now - g_last_ms < 8) { unlock(); return; }     // ~125 Hz max
     g_last_ms = now;
     if (g_state != 1) {
@@ -215,6 +245,11 @@ void ffb_update(int pos, int vib, int force, int aux) {
         g_state = ffb_init() ? 1 : -1;
         g_retry_at = now + 3000;
         if (g_state != 1) { unlock(); return; }
+        if (!g_watch_started) {
+            g_watch_started = 1;
+            HANDLE w = CreateThread(NULL, 0, ffb_watchdog, NULL, 0, NULL);
+            if (w) CloseHandle(w);
+        }
     }
     HWND fg = GetForegroundWindow();
     DWORD pid = 0;
@@ -237,30 +272,22 @@ void ffb_update(int pos, int vib, int force, int aux) {
      * §3), so a valid frame never exceeds 10 bits. Do not rescale by
      * magnitude: that would be non-monotonic (1024 -> 64) on a corrupt frame. */
     pos = clamp(pos, 0, 1023);
-    int side = pos > 512 ? 1 : pos < 512 ? -1 : 0;   /* 0 at dead centre */
-    long long constant = (long long)side * clamp(force, 0, 127) * 7000 / 127 + (long long)aux * 1500 / 127;
-    long long spring = (long long)(pos > 512 ? pos - 512 : 512 - pos) * 5000 / 512;
-    long long rumble = (long long)clamp(vib, 0, 127) * 7000 / 127;
-    constant = clamp((int)(constant * g_gain / 100), -10000, 10000);
-    spring = clamp((int)(spring * g_gain / 100), 0, 10000);
-    rumble = clamp((int)(rumble * g_gain / 100), 0, 10000);
-    int cval = (int)constant;
-    int sval = (int)spring;
-    int rval = (int)rumble;
-    /* DICONDITION.lOffset is on the -10,000..10,000 scale, and the documented
-     * host mapping centres the spring at 0 rather than following the wheel. */
-    int soff = 0;
-    aux = clamp(aux, -128, 127);
+    aux = clamp(aux, -127, 127);
+    FfbMapped m;
+    ffb_map(pos, vib, force, aux, g_gain, &m);
+    int cval = m.constant;
+    int sval = m.spring;
+    int rval = m.vibration;
+    int soff = m.spring_offset;
 
     g_logged_frames++;
-    if (g_logged_frames <= 10 || g_logged_frames % 300 == 0)
-        hlog("FFB: pos %d vib %d force %d aux %d -> const %d spring %d rumble %d",
+    if (g_trace || g_logged_frames <= 10 || g_logged_frames % 300 == 0)
+        hlog("FFB: pos %d vib %d force %d aux %d -> const %d spring %d vibracao %d",
              pos, vib, force, aux, cval, sval, rval);
 
     if (g_eff_const && cval != g_const_val) {
         DICONSTANTFORCE cf = { cval };
-        eff_params(g_eff_const, &cf, sizeof cf);
-        g_const_val = cval;
+        if (SUCCEEDED(eff_params(g_eff_const, &cf, sizeof cf))) g_const_val = cval;
     }
     if (g_eff_const) {
         if (cval && !g_const_run) { if (SUCCEEDED(IDirectInputEffect_Start(g_eff_const, 1, 0))) g_const_run = 1; }
@@ -268,9 +295,10 @@ void ffb_update(int pos, int vib, int force, int aux) {
     }
     if (g_eff_spring && (sval != g_spring_coef || soff != g_spring_offset)) {
         DICONDITION cd = { soff, sval, sval, 10000, 10000, 0 };
-        eff_params(g_eff_spring, &cd, sizeof cd);
-        g_spring_coef = sval;
-        g_spring_offset = soff;
+        if (SUCCEEDED(eff_params(g_eff_spring, &cd, sizeof cd))) {
+            g_spring_coef = sval;
+            g_spring_offset = soff;
+        }
     }
     if (g_eff_spring) {
         if (sval || soff) { if (!g_spring_run && SUCCEEDED(IDirectInputEffect_Start(g_eff_spring, 1, 0))) g_spring_run = 1; }
@@ -278,8 +306,7 @@ void ffb_update(int pos, int vib, int force, int aux) {
     }
     if (g_eff_rumble && rval != g_rumble_val) {
         DIPERIODIC pe = { rval, 0, 0, 50000 };
-        eff_params(g_eff_rumble, &pe, sizeof pe);
-        g_rumble_val = rval;
+        if (SUCCEEDED(eff_params(g_eff_rumble, &pe, sizeof pe))) g_rumble_val = rval;
     }
     if (g_eff_rumble) {
         if (rval && !g_rumble_run) { if (SUCCEEDED(IDirectInputEffect_Start(g_eff_rumble, 1, 0))) g_rumble_run = 1; }

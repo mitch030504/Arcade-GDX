@@ -317,14 +317,16 @@ static void (WINAPI *o_ExitProcess)(UINT);
 static BOOL (WINAPI *o_TerminateProcess)(HANDLE, UINT);
 static void (__cdecl *o_exit)(int);
 static void (__cdecl *o_abort)(void);
-static void WINAPI h_ExitProcess(UINT c) { hlog("ExitProcess(%u) chamado de %p", c, __builtin_return_address(0)); o_ExitProcess(c); }
+static void WINAPI h_ExitProcess(UINT c) { hlog("ExitProcess(%u) chamado de %p", c, __builtin_return_address(0)); ffb_stop(); o_ExitProcess(c); }
 static BOOL WINAPI h_TerminateProcess(HANDLE h, UINT c) {
-    if (h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId())
+    if (h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) {
         hlog("TerminateProcess(%u) chamado de %p", c, __builtin_return_address(0));
+        ffb_stop();
+    }
     return o_TerminateProcess(h, c);
 }
-static void __cdecl h_exit(int c) { hlog("exit(%d) chamado de %p", c, __builtin_return_address(0)); o_exit(c); }
-static void __cdecl h_abort(void) { hlog("abort() chamado de %p", __builtin_return_address(0)); o_abort(); }
+static void __cdecl h_exit(int c) { hlog("exit(%d) chamado de %p", c, __builtin_return_address(0)); ffb_stop(); o_exit(c); }
+static void __cdecl h_abort(void) { hlog("abort() chamado de %p", __builtin_return_address(0)); ffb_stop(); o_abort(); }
 
 void exit_hooks(HMODULE exe) {
     iat_hook(exe, "KERNEL32.dll", "ExitProcess", (void*)h_ExitProcess, (void**)&o_ExitProcess);
