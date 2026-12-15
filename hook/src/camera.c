@@ -15,6 +15,8 @@
 // see docs/plans/arcade-gdx-mf-shim.md in the RE project.
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "hook.h"
 #include <mfapi.h>
 #include <mfidl.h>
@@ -46,6 +48,9 @@ struct CamStream {
 };
 
 static uint8_t g_frame[CAM_BYTES];
+static uint8_t g_live[CAM_BYTES];
+static SOCKET g_cam_sock = INVALID_SOCKET;
+static unsigned g_cam_frames;
 
 // SMPTE-ish bars in YUY2 so a captured frame is obviously synthetic.
 static void frame_init(void)
@@ -62,6 +67,90 @@ static void frame_init(void)
             static const uint8_t us[8] = {128, 16, 146, 54, 184, 92, 198, 128};
             static const uint8_t vs[8] = {128, 146, 16, 184, 54, 198, 92, 128};
             p[0] = ys[bar]; p[1] = us[bar]; p[2] = ys[bar]; p[3] = vs[bar];
+        }
+    }
+}
+
+/* The loader cannot open the camera itself (a Win32 PE has no v4l2), so a
+ * native feeder in the launcher streams YUY2 frames on 127.0.0.1:9202. When it
+ * is absent the static test card is used. */
+static int cam_feed_read(uint8_t *dst)
+{
+    int got = 0;
+    if (g_cam_sock == INVALID_SOCKET) {
+        WSADATA w;
+        SOCKET s;
+        struct sockaddr_in a;
+        DWORD to = 1000;
+        int port = cfg_int("Camera", "Port", 9202);
+        WSAStartup(MAKEWORD(2, 2), &w);
+        s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (s == INVALID_SOCKET) return 0;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_port = htons((u_short)port);
+        a.sin_addr.s_addr = htonl(0x7F000001u);
+        if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { closesocket(s); return 0; }
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&to, sizeof to);
+        g_cam_sock = s;
+        hlog("camera: feeder conectado em 127.0.0.1:%d", port);
+    }
+    while (got < CAM_BYTES) {
+        int r = recv(g_cam_sock, (char *)dst + got, CAM_BYTES - got, 0);
+        if (r > 0) { got += r; continue; }
+        /* A timeout is normal while ffmpeg starts or between frames: keep
+         * the connection. Only a closed / failed socket reconnects. */
+        if (r < 0 && WSAGetLastError() == WSAETIMEDOUT) return 0;
+        closesocket(g_cam_sock); g_cam_sock = INVALID_SOCKET; return 0;
+    }
+    if (++g_cam_frames <= 5 || g_cam_frames % 300 == 0)
+        hlog("camera: quadro %u recebido", g_cam_frames);
+    return 1;
+}
+
+/* [Camera] Mirror=1 flips horizontally and Rotation=90/180/270 rotates the
+ * frame before it becomes a sample, so the portrait, the QR raw copy and the
+ * preview all agree. Mirror and 180 are exact on YUY2 macropixels; 90/270 must
+ * keep the 640x480 media type, so the 480x640 rotated image is centred with
+ * black padding and the 640-tall side cropped (lossy, documented). */
+static void frame_transform(uint8_t *dst, const uint8_t *src)
+{
+    int rot = cfg_int("Camera", "Rotation", 0) % 360;
+    int mir = cfg_int("Camera", "Mirror", 0);
+    int x, y;
+    if (rot < 0) rot += 360;
+    if (rot == 0 && !mir) { memcpy(dst, src, CAM_BYTES); return; }
+    memset(dst, 0, CAM_BYTES);
+    if (rot == 0 || rot == 180) {
+        for (y = 0; y < CAM_H; y++) {
+            for (x = 0; x < CAM_W; x += 2) {
+                int sx = mir ? CAM_W - 2 - x : x;
+                int sy = rot ? CAM_H - 1 - y : y;
+                const uint8_t *sp = src + sy * CAM_STRIDE + sx * 2;
+                uint8_t *dp = dst + y * CAM_STRIDE + x * 2;
+                if (rot) { dp[0] = sp[2]; dp[1] = sp[1]; dp[2] = sp[0]; dp[3] = sp[3]; }
+                else     { dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3]; }
+            }
+        }
+        return;
+    }
+    /* 90/270: dst pixel (x,y) -> rotated coords, then to the source. */
+    for (y = 0; y < CAM_H; y++) {
+        for (x = 0; x < CAM_W; x++) {
+            int rx = x - (CAM_W - CAM_H) / 2;    /* 80-column pad */
+            int ry = y + (CAM_H - CAM_W) / 2;    /* crop 640 to 480 rows */
+            int sxp, syp;
+            if (rx < 0 || rx >= CAM_H) continue;
+            if (ry < 0 || ry >= CAM_W) continue;
+            if (rot == 90) { sxp = ry; syp = CAM_H - 1 - rx; }
+            else           { sxp = CAM_W - 1 - ry; syp = rx; }
+            if (mir) sxp = CAM_W - 1 - sxp;
+            dst[y * CAM_STRIDE + x * 2] = src[syp * CAM_STRIDE + sxp * 2];
+            if ((x & 1) == 0) {
+                const uint8_t *sp = src + syp * CAM_STRIDE + (sxp & ~1) * 2;
+                dst[y * CAM_STRIDE + x * 2 + 1] = sp[1];
+                dst[y * CAM_STRIDE + x * 2 + 3] = sp[3];
+            }
         }
     }
 }
@@ -209,6 +298,7 @@ static HRESULT WINAPI src_pause(void *This)
 static HRESULT WINAPI src_shutdown(void *This)
 {
     CamSource *s = This;
+    if (g_cam_sock != INVALID_SOCKET) { closesocket(g_cam_sock); g_cam_sock = INVALID_SOCKET; }
     if (s->stream) IMFMediaEventQueue_Shutdown(s->stream->evq);
     IMFMediaEventQueue_Shutdown(s->evq);
     return S_OK;
@@ -284,7 +374,8 @@ static HRESULT WINAPI st_request_sample(void *This, IUnknown *token)
     if (SUCCEEDED(hr)) hr = MFCreateMemoryBuffer(CAM_BYTES, &buf);
     if (SUCCEEDED(hr)) hr = IMFMediaBuffer_Lock(buf, &dst, NULL, NULL);
     if (SUCCEEDED(hr)) {
-        memcpy(dst, g_frame, CAM_BYTES);
+        const uint8_t *src = cam_feed_read(g_live) ? g_live : g_frame;
+        frame_transform(dst, src);
         IMFMediaBuffer_Unlock(buf);
         IMFMediaBuffer_SetCurrentLength(buf, CAM_BYTES);
         IMFSample_AddBuffer(sample, buf);
