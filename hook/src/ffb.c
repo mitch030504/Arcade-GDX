@@ -230,6 +230,12 @@ void ffb_update(int pos, int vib, int force, int aux) {
     HRESULT hr = IDirectInputDevice8_Acquire(g_dev);
     if (FAILED(hr) && hr != S_FALSE) { unlock(); return; }
 
+    /* The STR frame carries up to 14 bits (byte2 + 6 bits of byte3), while the
+     * drive board's position is 10 bits (0..0x3FF, centre 512). When the wire
+     * value exceeds 10 bits it is the 10-bit position with 4 fractional bits;
+     * without this rescale every position saturated to 1023 - a constant pull
+     * to the right plus maximum right spring (reported by the operator). */
+    if (pos > 1023) pos = (pos + 8) >> 4;
     pos = clamp(pos, 0, 1023);
     int side = pos >= 512 ? 1 : -1;
     long long constant = (long long)side * clamp(force, 0, 127) * 7000 / 127 + (long long)aux * 1500 / 127;
@@ -243,7 +249,10 @@ void ffb_update(int pos, int vib, int force, int aux) {
     int rval = (int)rumble;
     int soff = clamp((pos - 512) * g_range_max / 512, -g_range_max, g_range_max);
 
-    if (g_logged_frames < 10) { g_logged_frames++; hlog("FFB: pos %d vib %d force %d aux %d -> const %d spring %d rumble %d", pos, vib, force, aux, cval, sval, rval); }
+    g_logged_frames++;
+    if (g_logged_frames <= 10 || g_logged_frames % 300 == 0)
+        hlog("FFB: pos %d vib %d force %d aux %d -> const %d spring %d rumble %d",
+             pos, vib, force, aux, cval, sval, rval);
 
     if (g_eff_const && cval != g_const_val) {
         DICONSTANTFORCE cf = { cval };
@@ -260,7 +269,10 @@ void ffb_update(int pos, int vib, int force, int aux) {
         g_spring_coef = sval;
         g_spring_offset = soff;
     }
-    if (g_eff_spring && !g_spring_run) { if (SUCCEEDED(IDirectInputEffect_Start(g_eff_spring, 1, 0))) g_spring_run = 1; }
+    if (g_eff_spring) {
+        if (sval || soff) { if (!g_spring_run && SUCCEEDED(IDirectInputEffect_Start(g_eff_spring, 1, 0))) g_spring_run = 1; }
+        else if (g_spring_run) { IDirectInputEffect_Stop(g_eff_spring); g_spring_run = 0; }
+    }
     if (g_eff_rumble && rval != g_rumble_val) {
         DIPERIODIC pe = { rval, 0, 0, 50000 };
         eff_params(g_eff_rumble, &pe, sizeof pe);

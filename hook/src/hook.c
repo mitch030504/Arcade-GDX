@@ -479,6 +479,9 @@ static void log_system(void) {
 }
 
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r) {
+    if (reason == DLL_PROCESS_DETACH) {
+        ffb_stop();   // never leave a wheel effect running after the process
+    }
     if (reason == DLL_PROCESS_ATTACH) {
         DisableThreadLibraryCalls(inst);
         GetModuleFileNameA(NULL, g_dir, MAX_PATH);
