@@ -9,6 +9,7 @@
   --data DIR                              where everything goes (default: recompdata beside the program;
                                           RecompLauncher passes its own)
 Internal: server, popup card|pause, english apply|revert|status.
+Test Mode record: testmode list|verify|backup|edit (operator settings, see agdx/testmode.py).
 """
 import os
 import sys
@@ -93,6 +94,9 @@ def main(argv=None):
     if sub == "english":
         from . import english
         return english.main(argv[1:]) or 0
+    if sub == "testmode":
+        from . import testmode
+        return testmode.main(argv[1:]) or 0
 
     from . import paths
     os.makedirs(paths.DATA, exist_ok=True)

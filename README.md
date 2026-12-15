@@ -127,6 +127,33 @@ milliseconds after the game starts, for example `165000:down,170000:up,175000:en
 unless a duration is given (`0` holds it to the end). The Test key itself can be scripted too, so
 entry and the presses after it (the menu only accepts input once Test is released) fit in one line.
 
+### Test Mode record (operator settings)
+
+The operator settings are one 168-byte file per data drive:
+`recompdata/saves/F/TestMode/testmode_<time64>.bin` (and the `G` copy). The game opens the file
+with the largest numeric suffix and reads it once at boot, so edit it only while the game is
+stopped. Arcade GDX can inspect and edit it:
+
+```sh
+python3 run.py testmode list                  # what the game will read, newest first
+python3 run.py testmode verify --fields       # size, version, CRC, ranges + every field
+python3 run.py testmode backup                # copy it outside the game's testmode_* glob
+python3 run.py testmode edit --set card_charge=3 --write
+```
+
+`edit` is a dry run without `--write`; `--new` writes a higher-suffix file instead. Writes keep
+every unedited byte, recompute both CRC words and are atomic; a backup is made first.
+
+Two settings need care:
+
+- **language** (+0x17): only `0` (Japanese) boots. `1` (English) makes the game load the shipped
+  `data_en` layer, which is a reduced dataset (2 of 7 fonts, 1.14% translated), and it exits
+  before the front end. Use the English fan translation instead. `edit` refuses `language=1`
+  unless you pass `--force-language`.
+- **IC card vendor** (+0x1A): the loader turns the card vendor off at runtime (at `0x601EC0`,
+  when `[General] DisableCardVender=1`) and does not rewrite this record byte, so the value you
+  set on the Game page is kept and applies on the next boot.
+
 PlayStation controllers (DualSense, DualShock 4) work like an Xbox pad without DS4Windows or Steam Input:
 Cross = A, Circle = B, Square = X, Triangle = Y, Options = Start, Create = Back.
 
