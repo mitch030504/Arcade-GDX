@@ -57,3 +57,6 @@ void ffb_stop(void);
 
 // camera.c
 int camera_hooks(HMODULE exe);
+
+// dinput.c
+void *dinput_game_device(void);   // the game's own (exclusive) FFB device, or NULL

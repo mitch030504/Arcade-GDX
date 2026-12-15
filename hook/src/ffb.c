@@ -23,6 +23,8 @@ static DWORD g_axis = DIJOFS_X;
 static int g_state;                 // 0 = not tried, 1 = ready, -1 = retry later
 static DWORD g_retry_at;
 static int g_enabled = -1, g_gain;
+static int g_borrowed;      /* the device belongs to the game, do not manage it */
+static int g_range_max = 32767;
 static DWORD g_last_ms;
 static int g_const_val = -100000, g_rumble_val = -100000, g_spring_coef = -100000, g_spring_offset = -100000;
 static int g_const_run, g_rumble_run, g_spring_run;
@@ -42,7 +44,21 @@ static BOOL CALLBACK enum_dev(LPCDIDEVICEINSTANCEA inst, LPVOID ref) {
     (void)ref;
     if (g_dev) return DIENUM_STOP;
     IDirectInputDevice8A *d = NULL;
-    if (FAILED(IDirectInput8_CreateDevice(g_di, &inst->guidInstance, &d, NULL))) return DIENUM_CONTINUE;
+    HRESULT chr = IDirectInput8_CreateDevice(g_di, &inst->guidInstance, &d, NULL);
+    if (FAILED(chr)) { hlog("FFB: CreateDevice(%s) falhou %08lx", inst->tszProductName, (unsigned long)chr); return DIENUM_CONTINUE; }
+    {
+        /* The DIEDFL_FORCEFEEDBACK filter finds nothing inside the game even
+         * when the wheel is there, so ask the device itself. */
+        DIDEVCAPS caps;
+        caps.dwSize = sizeof caps;
+        if (FAILED(IDirectInputDevice8_GetCapabilities(d, &caps)) ||
+            !(caps.dwFlags & DIDC_FORCEFEEDBACK)) {
+            IDirectInputDevice8_Release(d);
+            return DIENUM_CONTINUE;
+        }
+        hlog("FFB: %s tem force feedback (caps %08lx)", inst->tszProductName,
+             (unsigned long)caps.dwFlags);
+    }
     g_dev = d;
     hlog("FFB: dispositivo %s", inst->tszProductName);
     return DIENUM_STOP;
@@ -85,49 +101,77 @@ static void ffb_teardown(void) {
     if (g_eff_const) { IDirectInputEffect_Stop(g_eff_const); IDirectInputEffect_Release(g_eff_const); g_eff_const = NULL; }
     if (g_eff_spring) { IDirectInputEffect_Stop(g_eff_spring); IDirectInputEffect_Release(g_eff_spring); g_eff_spring = NULL; }
     if (g_eff_rumble) { IDirectInputEffect_Stop(g_eff_rumble); IDirectInputEffect_Release(g_eff_rumble); g_eff_rumble = NULL; }
-    if (g_dev) { IDirectInputDevice8_Unacquire(g_dev); IDirectInputDevice8_Release(g_dev); g_dev = NULL; }
+    if (g_dev && !g_borrowed) { IDirectInputDevice8_Unacquire(g_dev); IDirectInputDevice8_Release(g_dev); }
+    g_dev = NULL;
+    g_borrowed = 0;
     if (g_di) { IDirectInput8_Release(g_di); g_di = NULL; }
     g_const_run = g_spring_run = g_rumble_run = 0;
     g_const_val = g_rumble_val = g_spring_coef = g_spring_offset = -100000;
 }
 
 static int ffb_init(void) {
-    if (FAILED(DirectInput8Create(GetModuleHandleA(NULL), DIRECTINPUT_VERSION, &IID_IDirectInput8A, (void **)&g_di, NULL))) {
-        hlog("FFB: DirectInput8Create falhou");
-        return 0;
+    HRESULT hr = S_OK;
+    void *game = dinput_game_device();
+    if (game) {
+        /* The game created the wheel device exclusively, so a second device
+         * can never acquire it. Borrow the game's (the A/W tables share the
+         * effect slots used here) and never manage its lifetime. */
+        g_dev = (IDirectInputDevice8A *)game;
+        g_borrowed = 1;
+        hlog("FFB: usando o volante do proprio jogo");
     }
-    IDirectInput8_EnumDevices(g_di, DI8DEVCLASS_GAMECTRL, enum_dev, NULL, DIEDFL_ATTACHEDONLY | DIEDFL_FORCEFEEDBACK);
-    if (!g_dev) { hlog("FFB: nenhum volante com force feedback encontrado"); ffb_teardown(); return 0; }
-    if (FAILED(IDirectInputDevice8_SetDataFormat(g_dev, &c_dfDIJoystick2))) {
-        hlog("FFB: SetDataFormat falhou"); ffb_teardown(); return 0;
-    }
-    HWND w = GetActiveWindow();
-    if (!w) w = GetForegroundWindow();
-    HRESULT hr = IDirectInputDevice8_SetCooperativeLevel(g_dev, w, DISCL_FOREGROUND | DISCL_EXCLUSIVE);
-    if (FAILED(hr)) {
-        hlog("FFB: SetCooperativeLevel exclusivo falhou (%08lx); volante ocupado por outro app?", (unsigned long)hr);
-        ffb_teardown(); return 0;
+    if (!g_dev) {
+        if (FAILED(DirectInput8Create(GetModuleHandleA(NULL), DIRECTINPUT_VERSION, &IID_IDirectInput8A, (void **)&g_di, NULL))) {
+            hlog("FFB: DirectInput8Create falhou");
+            return 0;
+        }
+        IDirectInput8_EnumDevices(g_di, DI8DEVCLASS_GAMECTRL, enum_dev, NULL, DIEDFL_ATTACHEDONLY);
+        if (!g_dev) { hlog("FFB: nenhum volante com force feedback encontrado"); ffb_teardown(); return 0; }
+        if (FAILED(IDirectInputDevice8_SetDataFormat(g_dev, &c_dfDIJoystick2))) {
+            hlog("FFB: SetDataFormat falhou"); ffb_teardown(); return 0;
+        }
+        HWND w = GetActiveWindow();
+        if (!w) w = GetForegroundWindow();
+        hr = IDirectInputDevice8_SetCooperativeLevel(g_dev, w, DISCL_FOREGROUND | DISCL_EXCLUSIVE);
+        if (FAILED(hr)) {
+            hlog("FFB: SetCooperativeLevel exclusivo falhou (%08lx); tentando nao-exclusivo", (unsigned long)hr);
+            hr = IDirectInputDevice8_SetCooperativeLevel(g_dev, w, DISCL_FOREGROUND | DISCL_NONEXCLUSIVE);
+            if (FAILED(hr)) { hlog("FFB: SetCooperativeLevel falhou (%08lx)", (unsigned long)hr); ffb_teardown(); return 0; }
+        }
     }
     axisfind f = { DIJOFS_X, 0 };
     IDirectInputDevice8_EnumObjects(g_dev, enum_axis, &f, DIDFT_ABSAXIS);
     if (f.found) g_axis = f.ofs;
-    DIPROPRANGE pr;
-    memset(&pr, 0, sizeof pr);
-    pr.diph.dwSize = sizeof pr; pr.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-    pr.diph.dwObj = g_axis; pr.diph.dwHow = DIPH_BYOFFSET;
-    pr.lMin = -32767; pr.lMax = 32767;
-    if (FAILED(IDirectInputDevice8_SetProperty(g_dev, DIPROP_RANGE, &pr.diph))) {
-        hlog("FFB: SetProperty(DIPROP_RANGE) falhou"); ffb_teardown(); return 0;
+    {
+        DIPROPRANGE pr;
+        memset(&pr, 0, sizeof pr);
+        pr.diph.dwSize = sizeof pr; pr.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+        pr.diph.dwObj = g_axis; pr.diph.dwHow = DIPH_BYOFFSET;
+        if (g_borrowed) {
+            /* The game already chose the range (symmetric +/-1e9 for the wheel);
+             * read it so the spring offset is in the device's own units. */
+            if (SUCCEEDED(IDirectInputDevice8_GetProperty(g_dev, DIPROP_RANGE, &pr.diph))) {
+                if ((int)pr.lMax > 0) g_range_max = (int)pr.lMax;
+                if ((int)pr.lMin < -g_range_max) g_range_max = (int)-pr.lMin;
+            }
+        } else {
+            pr.lMin = -32767; pr.lMax = 32767;
+            if (FAILED(IDirectInputDevice8_SetProperty(g_dev, DIPROP_RANGE, &pr.diph))) {
+                hlog("FFB: SetProperty(DIPROP_RANGE) falhou"); ffb_teardown(); return 0;
+            }
+        }
     }
-    DIPROPDWORD ac;
-    memset(&ac, 0, sizeof ac);
-    ac.diph.dwSize = sizeof ac; ac.diph.dwHeaderSize = sizeof(DIPROPHEADER);
-    ac.diph.dwObj = 0; ac.diph.dwHow = DIPH_DEVICE; ac.dwData = 0;
-    IDirectInputDevice8_SetProperty(g_dev, DIPROP_AUTOCENTER, &ac.diph);   // a mola e nossa
-    hr = IDirectInputDevice8_Acquire(g_dev);
-    if (FAILED(hr) && hr != S_FALSE) {
-        hlog("FFB: Acquire falhou (%08lx)", (unsigned long)hr);
-        ffb_teardown(); return 0;
+    if (!g_borrowed) {
+        DIPROPDWORD ac;
+        memset(&ac, 0, sizeof ac);
+        ac.diph.dwSize = sizeof ac; ac.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+        ac.diph.dwObj = 0; ac.diph.dwHow = DIPH_DEVICE; ac.dwData = 0;
+        IDirectInputDevice8_SetProperty(g_dev, DIPROP_AUTOCENTER, &ac.diph);   // a mola e nossa
+        hr = IDirectInputDevice8_Acquire(g_dev);
+        if (FAILED(hr) && hr != S_FALSE) {
+            hlog("FFB: Acquire falhou (%08lx)", (unsigned long)hr);
+            ffb_teardown(); return 0;
+        }
     }
     DICONSTANTFORCE cf = { 0 };
     DICONDITION cd = { 0 };
@@ -197,7 +241,7 @@ void ffb_update(int pos, int vib, int force, int aux) {
     int cval = (int)constant;
     int sval = (int)spring;
     int rval = (int)rumble;
-    int soff = clamp((pos - 512) * 32767 / 512, -32767, 32767);
+    int soff = clamp((pos - 512) * g_range_max / 512, -g_range_max, g_range_max);
 
     if (g_logged_frames < 10) { g_logged_frames++; hlog("FFB: pos %d vib %d force %d aux %d -> const %d spring %d rumble %d", pos, vib, force, aux, cval, sval, rval); }
 

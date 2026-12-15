@@ -1,5 +1,7 @@
 // DirectInput: the game doesn't see the controllers the loader already reads (issue #4).
 #include "hook.h"
+#define COBJMACROS
+#include <dinput.h>
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
@@ -16,6 +18,10 @@
 // Under Wine, 1 behaves like 2 (Wine's device names don't tell XInput pads apart).
 static int hide_mode;
 static DWORD xin_ids[16]; static int n_xin;     // MAKELONG(VID, PID) of the XInput devices
+// FFB: while enabled, wheels are never hidden from the game - it must create its
+// own (exclusive) wheel device, which ffb.c then borrows for effects.
+static int ffb_keep_wheel;
+static IDirectInputDevice8W * volatile g_game_dev;
 
 static void find_xinput_devices(void) {
     UINT n = 0;
@@ -55,7 +61,10 @@ typedef struct { DIEnumCb cb; void *ref; } enum_ctx;
 static BOOL CALLBACK filter_cb(const void *inst, void *ref) {
     enum_ctx *c = ref;
     DWORD t = *(const DWORD *)((const uint8_t *)inst + 36) & 0xff;   // DIDEVICEINSTANCE.dwDevType
-    if (t >= 0x14 && t <= 0x18 && loader_reads(inst)) {              // joystick, gamepad, wheel, flight, 1st person
+    DWORD prod = *(const DWORD *)((const uint8_t *)inst + 20);
+    int wheel = ffb_keep_wheel && (LOWORD(prod) == 0x044F || LOWORD(prod) == 0x046D ||
+                                  LOWORD(prod) == 0x0EB7 || LOWORD(prod) == 0x0F0D);
+    if (t >= 0x14 && t <= 0x18 && !wheel && loader_reads(inst)) {     // joystick, gamepad, wheel, flight, 1st person
         static int said;
         if (said++ < 8) hlog("DirectInput: controle %08lx escondido do jogo (o loader le e envia pela JVS)",
                              (unsigned long)*(const DWORD *)((const uint8_t *)inst + 20));
@@ -64,12 +73,41 @@ static BOOL CALLBACK filter_cb(const void *inst, void *ref) {
     return c->cb(inst, c->ref);
 }
 static HRESULT enum_dev(EnumDev_t o, void *self, DWORD type, DIEnumCb cb, void *ref, DWORD flags) {
-    if (hide_mode == 2 && (type == 4 || (type >= 0x14 && type <= 0x18))) return S_OK;   // DI8DEVCLASS_GAMECTRL / controller types
+    if (hide_mode == 2 && !ffb_keep_wheel && (type == 4 || (type >= 0x14 && type <= 0x18))) return S_OK;   // DI8DEVCLASS_GAMECTRL / controller types
     enum_ctx c = { cb, ref };
     return o(self, type, filter_cb, &c, flags);
 }
 static HRESULT WINAPI h_EnumDevA(void *s, DWORD t, DIEnumCb cb, void *r, DWORD f) { return enum_dev(o_EnumDevA, s, t, cb, r, f); }
 static HRESULT WINAPI h_EnumDevW(void *s, DWORD t, DIEnumCb cb, void *r, DWORD f) { return enum_dev(o_EnumDevW, s, t, cb, r, f); }
+
+typedef HRESULT (WINAPI *CreateDev_t)(IDirectInput8W *, REFGUID,
+                                      IDirectInputDevice8W **, IUnknown *);
+static CreateDev_t o_CreateDevice;
+
+// The game creates its wheel device exclusively; a second device from the
+// loader can never acquire it. Keep the game's own device instead.
+static HRESULT WINAPI h_CreateDevice(IDirectInput8W *self, REFGUID guid,
+                                    IDirectInputDevice8W **out, IUnknown *outer) {
+    HRESULT hr = o_CreateDevice(self, guid, out, outer);
+    if (SUCCEEDED(hr) && out && *out) {
+        DIDEVCAPS caps;
+        caps.dwSize = sizeof caps;
+        if (SUCCEEDED(IDirectInputDevice8_GetCapabilities(*out, &caps)) &&
+            (caps.dwFlags & DIDC_FORCEFEEDBACK)) {
+            IDirectInputDevice8W *old;
+            IDirectInputDevice8_AddRef(*out);
+            old = (IDirectInputDevice8W *)InterlockedExchangePointer(
+                (void * volatile *)&g_game_dev, *out);
+            if (old) IDirectInputDevice8_Release(old);
+            hlog("dinput: volante do jogo capturado %p (FFB)", *out);
+        }
+    }
+    return hr;
+}
+
+void *dinput_game_device(void) {
+    return (void *)g_game_dev;
+}
 
 static HRESULT WINAPI h_DirectInput8Create(HINSTANCE h, DWORD ver, REFIID iid, void **out, IUnknown *outer) {
     HRESULT r = o_DirectInput8Create(h, ver, iid, out, outer);
@@ -91,6 +129,7 @@ static HRESULT WINAPI h_DirectInput8Create(HINSTANCE h, DWORD ver, REFIID iid, v
 
 void dinput_hooks(HMODULE exe) {
     hide_mode = cfg_int("General", "HideControllersFromDirectInput", 1);
+    ffb_keep_wheel = cfg_int("Force", "Enabled", 1);
     if (!hide_mode) return;
     HMODULE nt = GetModuleHandleA("ntdll.dll");
     if (hide_mode == 1 && nt && GetProcAddress(nt, "wine_get_version")) hide_mode = 2;
