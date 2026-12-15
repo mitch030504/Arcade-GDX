@@ -101,7 +101,10 @@ static void ffb_teardown(void) {
     if (g_eff_const) { IDirectInputEffect_Stop(g_eff_const); IDirectInputEffect_Release(g_eff_const); g_eff_const = NULL; }
     if (g_eff_spring) { IDirectInputEffect_Stop(g_eff_spring); IDirectInputEffect_Release(g_eff_spring); g_eff_spring = NULL; }
     if (g_eff_rumble) { IDirectInputEffect_Stop(g_eff_rumble); IDirectInputEffect_Release(g_eff_rumble); g_eff_rumble = NULL; }
-    if (g_dev && !g_borrowed) { IDirectInputDevice8_Unacquire(g_dev); IDirectInputDevice8_Release(g_dev); }
+    if (g_dev) {
+        if (!g_borrowed) { IDirectInputDevice8_Unacquire(g_dev); IDirectInputDevice8_Release(g_dev); }
+        else IDirectInputDevice8_Release(g_dev);   /* our AddRef from dinput_game_device() */
+    }
     g_dev = NULL;
     g_borrowed = 0;
     if (g_di) { IDirectInput8_Release(g_di); g_di = NULL; }
@@ -192,7 +195,7 @@ void ffb_stop(void) {
     if (g_eff_rumble) { IDirectInputEffect_Stop(g_eff_rumble); }
     g_const_run = g_spring_run = g_rumble_run = 0;
     g_const_val = g_rumble_val = g_spring_coef = g_spring_offset = -100000;
-    if (g_dev) IDirectInputDevice8_Unacquire(g_dev);
+    if (g_dev && !g_borrowed) IDirectInputDevice8_Unacquire(g_dev);
     unlock();
 }
 
@@ -222,7 +225,7 @@ void ffb_update(int pos, int vib, int force, int aux) {
             if (g_eff_spring) IDirectInputEffect_Stop(g_eff_spring);
             if (g_eff_rumble) IDirectInputEffect_Stop(g_eff_rumble);
             g_const_run = g_spring_run = g_rumble_run = 0;
-            IDirectInputDevice8_Unacquire(g_dev);
+            if (!g_borrowed) IDirectInputDevice8_Unacquire(g_dev);
         }
         unlock();
         return;
@@ -230,14 +233,11 @@ void ffb_update(int pos, int vib, int force, int aux) {
     HRESULT hr = IDirectInputDevice8_Acquire(g_dev);
     if (FAILED(hr) && hr != S_FALSE) { unlock(); return; }
 
-    /* The STR frame carries up to 14 bits (byte2 + 6 bits of byte3), while the
-     * drive board's position is 10 bits (0..0x3FF, centre 512). When the wire
-     * value exceeds 10 bits it is the 10-bit position with 4 fractional bits;
-     * without this rescale every position saturated to 1023 - a constant pull
-     * to the right plus maximum right spring (reported by the operator). */
-    if (pos > 1023) pos = (pos + 8) >> 4;
+    /* The wire carries the slewed +0x134, already 0..0x3FF (input-steering.md
+     * §3), so a valid frame never exceeds 10 bits. Do not rescale by
+     * magnitude: that would be non-monotonic (1024 -> 64) on a corrupt frame. */
     pos = clamp(pos, 0, 1023);
-    int side = pos >= 512 ? 1 : -1;
+    int side = pos > 512 ? 1 : pos < 512 ? -1 : 0;   /* 0 at dead centre */
     long long constant = (long long)side * clamp(force, 0, 127) * 7000 / 127 + (long long)aux * 1500 / 127;
     long long spring = (long long)(pos > 512 ? pos - 512 : 512 - pos) * 5000 / 512;
     long long rumble = (long long)clamp(vib, 0, 127) * 7000 / 127;
@@ -247,7 +247,10 @@ void ffb_update(int pos, int vib, int force, int aux) {
     int cval = (int)constant;
     int sval = (int)spring;
     int rval = (int)rumble;
-    int soff = clamp((pos - 512) * g_range_max / 512, -g_range_max, g_range_max);
+    /* DICONDITION.lOffset is on the -10,000..10,000 scale, and the documented
+     * host mapping centres the spring at 0 rather than following the wheel. */
+    int soff = 0;
+    aux = clamp(aux, -128, 127);
 
     g_logged_frames++;
     if (g_logged_frames <= 10 || g_logged_frames % 300 == 0)
