@@ -18,6 +18,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "hook.h"
+#include "camera_transform.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfobjects.h>
@@ -115,44 +116,9 @@ static int cam_feed_read(uint8_t *dst)
  * black padding and the 640-tall side cropped (lossy, documented). */
 static void frame_transform(uint8_t *dst, const uint8_t *src)
 {
-    int rot = cfg_int("Camera", "Rotation", 0) % 360;
-    int mir = cfg_int("Camera", "Mirror", 0);
-    int x, y;
-    if (rot < 0) rot += 360;
-    if (rot == 0 && !mir) { memcpy(dst, src, CAM_BYTES); return; }
-    memset(dst, 0, CAM_BYTES);
-    if (rot == 0 || rot == 180) {
-        for (y = 0; y < CAM_H; y++) {
-            for (x = 0; x < CAM_W; x += 2) {
-                int sx = mir ? CAM_W - 2 - x : x;
-                int sy = rot ? CAM_H - 1 - y : y;
-                const uint8_t *sp = src + sy * CAM_STRIDE + sx * 2;
-                uint8_t *dp = dst + y * CAM_STRIDE + x * 2;
-                if (rot) { dp[0] = sp[2]; dp[1] = sp[1]; dp[2] = sp[0]; dp[3] = sp[3]; }
-                else     { dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2]; dp[3] = sp[3]; }
-            }
-        }
-        return;
-    }
-    /* 90/270: dst pixel (x,y) -> rotated coords, then to the source. */
-    for (y = 0; y < CAM_H; y++) {
-        for (x = 0; x < CAM_W; x++) {
-            int rx = x - (CAM_W - CAM_H) / 2;    /* 80-column pad */
-            int ry = y + (CAM_H - CAM_W) / 2;    /* crop 640 to 480 rows */
-            int sxp, syp;
-            if (rx < 0 || rx >= CAM_H) continue;
-            if (ry < 0 || ry >= CAM_W) continue;
-            if (rot == 90) { sxp = ry; syp = CAM_H - 1 - rx; }
-            else           { sxp = CAM_W - 1 - ry; syp = rx; }
-            if (mir) sxp = CAM_W - 1 - sxp;
-            dst[y * CAM_STRIDE + x * 2] = src[syp * CAM_STRIDE + sxp * 2];
-            if ((x & 1) == 0) {
-                const uint8_t *sp = src + syp * CAM_STRIDE + (sxp & ~1) * 2;
-                dst[y * CAM_STRIDE + x * 2 + 1] = sp[1];
-                dst[y * CAM_STRIDE + x * 2 + 3] = sp[3];
-            }
-        }
-    }
+    camera_frame_transform(dst, src, CAM_W, CAM_H,
+                           cfg_int("Camera", "Rotation", 0),
+                           cfg_int("Camera", "Mirror", 0));
 }
 
 // ---------------------------------------------------------------- activate
