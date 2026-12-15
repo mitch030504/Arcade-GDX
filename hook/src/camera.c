@@ -394,10 +394,13 @@ static HRESULT make_type(IMFMediaType **out)
     IMFMediaType *t = NULL;
     HRESULT hr = MFCreateMediaType(&t);
     if (FAILED(hr)) return hr;
-    IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
-    IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFVideoFormat_YUY2);
-    IMFMediaType_SetUINT64(t, &MF_MT_FRAME_SIZE, ((UINT64)CAM_W << 32) | CAM_H);
-    IMFMediaType_SetUINT32(t, &MF_MT_DEFAULT_STRIDE, CAM_STRIDE);
+    if (FAILED(IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Video)) ||
+        FAILED(IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, &MFVideoFormat_YUY2)) ||
+        FAILED(IMFMediaType_SetUINT64(t, &MF_MT_FRAME_SIZE, ((UINT64)CAM_W << 32) | CAM_H)) ||
+        FAILED(IMFMediaType_SetUINT32(t, &MF_MT_DEFAULT_STRIDE, CAM_STRIDE))) {
+        IMFMediaType_Release(t);
+        return E_FAIL;
+    }
     IMFMediaType_SetUINT64(t, &MF_MT_FRAME_RATE, ((UINT64)30 << 32) | 1);
     IMFMediaType_SetUINT32(t, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
     IMFMediaType_SetUINT32(t, &MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
@@ -446,6 +449,7 @@ HRESULT cam_source_create(IMFMediaSource **out)
     if (FAILED(hr)) goto fail;
 
     hlog("camera: fonte virtual criada (YUY2 640x480)");
+    IMFMediaType_Release(type);   /* the stream and descriptor hold their own */
     *out = (IMFMediaSource *)s;
     return S_OK;
 
@@ -467,6 +471,7 @@ static HRESULT WINAPI h_MFEnumDeviceSources(IMFAttributes *attrs, IMFActivate **
     IMFActivate **arr;
     (void)attrs;
     cam_tables_init();
+    if (!attrs) return E_INVALIDARG;
     if (!devices || !count) return E_POINTER;
     arr = (IMFActivate **)CoTaskMemAlloc(sizeof *arr);
     a = (CamAct *)calloc(1, sizeof *a);
@@ -488,9 +493,10 @@ int camera_hooks(HMODULE exe)
         return 0;
     }
     if (iat_hook(exe, "MF.dll", "MFEnumDeviceSources", (void *)h_MFEnumDeviceSources,
-                 (void **)&o_MFEnumDeviceSources))
+                 (void **)&o_MFEnumDeviceSources)) {
         hlog("camera: enumerador MF substituido (Wine)");
-    else
-        hlog("camera: MFEnumDeviceSources nao encontrado na IAT");
-    return 1;
+        return 1;
+    }
+    hlog("camera: MFEnumDeviceSources nao encontrado na IAT");
+    return 0;
 }
