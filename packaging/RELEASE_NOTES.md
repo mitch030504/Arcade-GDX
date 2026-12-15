@@ -12,6 +12,10 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 [DirectX End-User Runtime (June 2010)](https://www.microsoft.com/download/details.aspx?id=8109). See the README for everything else.
 
 ### Controller fixes (next release, fork)
+- **Test Mode navigation can be scripted**: `[Test] KeysAtMs` in `mkdxhook.ini` (or
+  `MKDX_TEST_KEYS_AT_MS`) presses Up/Down/Enter/Test/Service/... at set times, e.g.
+  `165000:down,170000:up,175000:enter`. Entry needs Test held ~6 s and the menu ignores
+  input while it is held, so this makes the operator pages walkable in one run.
 - **Steam Controller (2026) on the Linux windows**: the settings, card and pause windows use SDL3 when
   it is installed, so the paddles, touchpad click and misc buttons work, not only Steam Input's virtual
   Xbox pad. evdev stays as the fallback when SDL3 is absent or sees nothing. Controllers connected or

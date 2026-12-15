@@ -10,12 +10,14 @@ mkdir -p "$OUT"
 $CC -O2 -Wall -Wextra -o "$OUT/ffb_map_test" src/ffb_map.c test/ffb_map_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/ffb_logic_test" src/ffb_logic.c test/ffb_logic_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/input_map_test" src/input_map.c test/input_map_test.c -lm
+$CC -O2 -Wall -Wextra -o "$OUT/input_schedule_test" src/input_map.c test/input_schedule_test.c
 $CC -O2 -Wall -Wextra -I src -o "$OUT/divlen_test" test/divlen_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/camera_transform_test" src/camera_transform.c test/camera_transform_test.c
 
 "$OUT/ffb_map_test"
 "$OUT/ffb_logic_test"
 "$OUT/input_map_test"
+"$OUT/input_schedule_test"
 "$OUT/divlen_test"
 "$OUT/camera_transform_test"
 echo "hook/test: all host tests passed"

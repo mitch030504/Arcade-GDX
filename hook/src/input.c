@@ -590,6 +590,32 @@ void input_poll(input_state *s) {
         if (t >= (DWORD)test_hold_at && t < (DWORD)(test_hold_at + test_hold_len)) on[A_TEST] = 1;
         else if (!(test_hold_len > 0)) on[A_TEST] = 1;
     }
+    // MKDX_TEST_KEYS_AT_MS="tempo:tecla[:duracao],..." (ou [Test] KeysAtMs no
+    // mkdxhook.ini): pulsa acoes depois da entrada no Test Mode. Entrar exige
+    // segurar Teste ~6 s, e o menu so aceita comandos depois de soltar, por isso
+    // cada passo e agendado por tempo em vez de uma tecla segurada.
+    static input_pulse key_pulses[32];
+    static int n_key_pulses = -1;
+    static const char *const key_names[] = { "up", "down", "left", "right", "enter", "test", "service",
+        "item", "start", "coin", "card", "mario", "b1", "b2", "b3" };
+    static const int key_actions[] = { A_UP, A_DOWN, A_LEFT, A_RIGHT, A_B1, A_TEST, A_SERVICE,
+        A_ITEM, A_START, A_COIN, A_CARD, A_MARIO, A_B1, A_B2, A_B3 };
+    if (n_key_pulses < 0) {
+        char e[512] = "";
+        n_key_pulses = 0;
+        if (!GetEnvironmentVariableA("MKDX_TEST_KEYS_AT_MS", e, sizeof e) || !e[0])
+            cfg_str("Test", "KeysAtMs", "", e, sizeof e);
+        if (e[0]) {
+            n_key_pulses = input_schedule_parse(e, key_names, (int)(sizeof key_names / sizeof key_names[0]),
+                                               key_pulses, (int)(sizeof key_pulses / sizeof key_pulses[0]));
+            hlog("teste: agenda do Test Mode: %d pulso(s) de \"%s\"", n_key_pulses, e);
+        }
+    }
+    if (n_key_pulses > 0) {
+        DWORD t = GetTickCount() - t0;
+        for (int k = 0; k < (int)(sizeof key_names / sizeof key_names[0]); k++)
+            if (input_schedule_active(key_pulses, n_key_pulses, k, t)) on[key_actions[k]] = 1;
+    }
     if (autoplay) {
         DWORD t = GetTickCount() - t0;
         if (t % 8000 < 300) on[A_COIN] = 1;

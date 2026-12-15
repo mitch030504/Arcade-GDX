@@ -28,3 +28,22 @@ void input_combined_pedals(float v, float rest, int invert,
 /* Calibration of one full-course pedal from its first sample: snap a rest
  * near either endpoint to that endpoint, keep a mid-range offset. */
 float input_pedal_rest(float sample);
+
+/* Timed key pulses ("time:key[:duration],..."), used to walk the Test Mode
+ * menu: entering it needs Test held for ~6 s, and the menu cannot be operated
+ * until it is released, so the presses after it must be scripted by time. */
+typedef struct {
+    unsigned long at_ms;   /* start, ms after the schedule origin */
+    unsigned long len_ms;  /* held length; 0 = until the end */
+    int action;            /* index in the caller's name table */
+} input_pulse;
+
+/* Parse `spec` against `names` (case-insensitive). Unknown names, negative
+ * times and malformed fields are skipped. A missing duration is 150 ms (the
+ * 8-poll pulse the cabinet word is debounced with); an explicit 0 holds the
+ * key until the end. Returns the number of pulses stored (at most max). */
+int input_schedule_parse(const char *spec, const char *const *names, int n_names,
+                         input_pulse *out, int max);
+
+/* 1 if any pulse for `action` covers `t` ms. Overflow-safe for len 0. */
+int input_schedule_active(const input_pulse *p, int n, int action, unsigned long t);

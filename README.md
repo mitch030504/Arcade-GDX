@@ -120,6 +120,13 @@ To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; nav
 (or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F2. Change them in
 **Controls & Banapass** (`ArcadeGDX --config`).
 
+The operator pages can be walked automatically: `[Test] KeysAtMs` in `mkdxhook.ini` (or the
+`MKDX_TEST_KEYS_AT_MS` environment variable, which wins) takes `time:key[:duration]` steps in
+milliseconds after the game starts, for example `165000:down,170000:up,175000:enter`. Keys are
+`up down left right enter test service item start coin card mario b1 b2 b3`; each is held 150 ms
+unless a duration is given (`0` holds it to the end). The Test key itself can be scripted too, so
+entry and the presses after it (the menu only accepts input once Test is released) fit in one line.
+
 PlayStation controllers (DualSense, DualShock 4) work like an Xbox pad without DS4Windows or Steam Input:
 Cross = A, Circle = B, Square = X, Triangle = Y, Options = Start, Create = Back.
 
