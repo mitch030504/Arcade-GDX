@@ -38,21 +38,22 @@ int main(void)
     assert(Y(d, 4, 0, 0) == 8 && Y(d, 4, 1, 0) == 7);
     assert(Y(d, 4, 3, 1) == 1);
 
-    // 90: rotated 2-wide x 4-tall image centred (rx = x-1, ry = y-1); only
-    // y=1 is active for a 2-row output, x=1..2.
+    // 90: the rotated 2-wide x 4-tall image is centred in the 4x2 canvas:
+    // rx = x-1, ry = y+1.
     camera_frame_transform(d, s, 4, 2, 90, 0);
-    assert(Y(d, 4, 1, 1) == 5);      // rx=0 -> syp=1, sxp=0
-    assert(Y(d, 4, 2, 1) == 1);      // rx=1 -> syp=0, sxp=0
-    assert(Y(d, 4, 0, 1) == 0);      // padded column
+    assert(Y(d, 4, 1, 1) == 7);      // rx=0, ry=2 -> u=2, v=1
+    assert(Y(d, 4, 2, 1) == 3);      // rx=1, ry=2 -> u=2, v=0
+    assert(Y(d, 4, 0, 1) == 16);     // padding: Y=16, U=V=128
+    assert(d[1 * 4 * 2 + 1] == 128 && d[1 * 4 * 2 + 3] == 128);
 
     // 270: opposite mapping.
     camera_frame_transform(d, s, 4, 2, 270, 0);
-    assert(Y(d, 4, 1, 1) == 4);      // rx=0 -> syp=0, sxp=3
-    assert(Y(d, 4, 2, 1) == 8);      // rx=1 -> syp=1, sxp=3
+    assert(Y(d, 4, 1, 1) == 2);      // rx=0, ry=2 -> u=1, v=0
+    assert(Y(d, 4, 2, 1) == 6);      // rx=1, ry=2 -> u=1, v=1
 
     // Mirroring after a 90 turn flips the sampled column.
     camera_frame_transform(d, s, 4, 2, 90, 1);
-    assert(Y(d, 4, 1, 1) == 8 && Y(d, 4, 2, 1) == 4);
+    assert(Y(d, 4, 1, 1) == 6 && Y(d, 4, 2, 1) == 2);
 
     puts("camera_transform: all cases OK");
     return 0;

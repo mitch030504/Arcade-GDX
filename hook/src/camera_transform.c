@@ -12,11 +12,19 @@ void camera_frame_transform(uint8_t *dst, const uint8_t *src,
 
     rot %= 360;
     if (rot < 0) rot += 360;
+    if (rot % 90) rot = 0;
     if (rot == 0 && !mirror) {
         memcpy(dst, src, (size_t)stride * (size_t)h);
         return;
     }
-    memset(dst, 0, (size_t)stride * (size_t)h);
+    {
+        /* YUY2 black in limited range is Y=16, U=V=128 (not all zero). */
+        size_t i;
+        for (i = 0; i < (size_t)w * (size_t)h; i += 2) {
+            dst[i * 2 + 0] = 16; dst[i * 2 + 1] = 128;
+            dst[i * 2 + 2] = 16; dst[i * 2 + 3] = 128;
+        }
+    }
     if (rot == 0 || rot == 180) {
         for (y = 0; y < h; y++) {
             for (x = 0; x < w; x += 2) {
@@ -43,7 +51,7 @@ void camera_frame_transform(uint8_t *dst, const uint8_t *src,
     for (y = 0; y < h; y++) {
         for (x = 0; x < w; x++) {
             int rx = x - (w - h) / 2;
-            int ry = y + (h - w) / 2;
+            int ry = y + (w - h) / 2;
             int sxp, syp;
             const uint8_t *sp;
             if (rx < 0 || rx >= h) continue;
