@@ -144,8 +144,13 @@ void patches_apply(HMODULE exe) {
         hlog("patch: filtro de erros ok (%d ignorados)", n_ignored);
     } else hlog("patch: filtro de erros NAO aplicado");
 
-    // NamCam: força a verificação a tratar a câmera como desligada ("OFF")
-    if (cfg_int("General", "DisableCamera", 1)) {
+    // NamCam: Camera=1 deixa a checagem do jogo rodar (ela enumera os
+    // dispositivos Media Foundation e mostra E08-01 quando nenhum serve).
+    // Camera=0 mantem o comportamento antigo: a checagem e forcada a "OFF"
+    // quando DisableCamera=1.
+    if (cfg_int("General", "Camera", 0))
+        hlog("camera: deixada para o jogo (Media Foundation)");
+    else if (cfg_int("General", "DisableCamera", 1)) {
         if (bytes_match(VA(0x602B7A), "83BEE00A0000007542")) {
             write_mem(VA(0x602B81), "\x90\x90", 2);
             hlog("patch: camera desligada");
