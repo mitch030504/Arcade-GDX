@@ -54,3 +54,6 @@ void options_apply(HMODULE exe);
 // ffb.c
 void ffb_update(int pos, int vib, int force, int aux);
 void ffb_stop(void);
+
+// camera.c
+int camera_hooks(HMODULE exe);

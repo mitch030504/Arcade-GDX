@@ -304,6 +304,7 @@ static void install_hooks(void) {
     // funções que o jogo não importa diretamente mas que usamos como "original"
     if (!o_CreateFileA) o_CreateFileA = CreateFileA;
     patches_apply(exe);
+    camera_hooks(exe);
     net_hooks(exe);
     video_hooks(exe);
     exit_hooks(exe);
