@@ -1080,11 +1080,17 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
         capture_io = audio.get("capture_io")
         if capture_io is not None:
             try:
-                data = bytes(capture_io.read(FRAME_SAMPLES * 2))
-                if data:
-                    import array
+                # Drain *every* complete frame the device has queued.  Reading
+                # only one frame per 50 ms timer tick sent ~38 % of a PTT hold
+                # and discarded the rest (live latency harness, 2026-12-16).
+                import array
+                frame_bytes = FRAME_SAMPLES * 2
+                while capture_io.bytesAvailable() >= frame_bytes:
+                    data = bytes(capture_io.read(frame_bytes))
+                    if len(data) < frame_bytes:
+                        break
                     samples = array.array("h")
-                    samples.frombytes(data[:len(data) - (len(data) % 2)])
+                    samples.frombytes(data)
                     audio["buffer"].extend(samples.tolist())
                     while len(audio["buffer"]) >= FRAME_SAMPLES:
                         frame = audio["buffer"][:FRAME_SAMPLES]
