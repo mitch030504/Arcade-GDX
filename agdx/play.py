@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import paths, plat, prepare, profiles, resolution
+from . import paths, plat, prepare, profiles, resolution, upscaler
 from .chatvoice import (ChatVoiceConfig, ChatVoiceError, ChatVoiceHub,
                         DirectVoiceTransport, allocate_udp_socket)
 from .chatvoice import read_config as read_chatvoice_config
@@ -53,6 +53,44 @@ def custom_resolution():
     return resolution.resolution_size(raw)
 
 
+def upscaler_settings():
+    """[Video] Upscaler/UpscalerSharpness -> (canonical setting, sharpness 0..20)."""
+    c = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        c.read(paths.INI, encoding="utf-8")
+        raw = c.get("Video", "Upscaler", fallback=upscaler.DEFAULT)
+        sharp = c.get("Video", "UpscalerSharpness", fallback=str(upscaler.SHARPNESS_DEFAULT))
+    except configparser.Error:
+        raw, sharp = upscaler.DEFAULT, str(upscaler.SHARPNESS_DEFAULT)
+    return upscaler.parse_upscaler(raw) or upscaler.DEFAULT, upscaler.parse_sharpness(sharp)
+
+
+def gamescope_command(render, screen, up="off", sharpness=2):
+    """gamescope argv prefix (through "--"): the game sees `render`, the monitor gets `screen`.
+
+    The upscaler filter only changes how gamescope scales `render` to `screen`;
+    the game's own back buffer and the [Video] high-res patches are untouched."""
+    rw, rh = render
+    gs = ["gamescope", "-w", str(rw), "-h", str(rh)]
+    if screen:
+        gs += ["-W", str(screen[0]), "-H", str(screen[1])]
+    gs += upscaler.gamescope_filter_args(up, sharpness)
+    return gs + ["-f", "-S", "fit", "--"]
+
+
+def gamescope_filter_supported():
+    """True when this gamescope has -F/--filter (3.x).
+
+    Older gamescope releases only had flags like --fsr; passing -F there would
+    make gamescope fail to start and the game would not launch at all, so the
+    upscaler is dropped (with a warning) instead."""
+    try:
+        p = subprocess.run(["gamescope", "--help"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return "--filter" in ((p.stdout or "") + (p.stderr or ""))
+
+
 def link_drive(letter, target):
     dd = os.path.join(paths.PFX, "dosdevices")
     os.makedirs(dd, exist_ok=True)
@@ -74,14 +112,17 @@ def linux_cmd():
     # The game runs full screen at its configured render size (1360x768 by default). Without help,
     # Wine changes the monitor's mode and an Alt+Tab leaves the picture stuck in the top-left corner.
     # Inside gamescope the game sees a virtual screen of that render size and gamescope scales it to
-    # the whole monitor.
+    # the whole monitor; [Video] Upscaler picks the filter used for that scale (linear by default).
+    up, sharp = upscaler_settings()
     if option("Gamescope", 1) == 1 and shutil.which("gamescope") and os.environ.get("ARCADEGDX_NO_GAMESCOPE") != "1":
-        rw, rh = custom_resolution()
-        gs = ["gamescope", "-w", str(rw), "-h", str(rh)]
-        size = screen_size()
-        if size:
-            gs += ["-W", str(size[0]), "-H", str(size[1])]
-        cmd = gs + ["-f", "-S", "fit", "--"] + cmd
+        if up != "off" and not gamescope_filter_supported():
+            print(f"[video] Upscaler={up} needs a gamescope with -F/--filter; using linear scaling",
+                  flush=True)
+            up = "off"
+        cmd = gamescope_command(custom_resolution(), screen_size(), up, sharp) + cmd
+    elif up != "off":
+        print(f"[video] Upscaler={up} only works under gamescope (Linux); using linear scaling",
+              flush=True)
     return cmd, paths.wine_env()
 
 

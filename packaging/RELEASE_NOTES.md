@@ -36,6 +36,16 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   **Controls & Banapass** (selector plus new/rename/duplicate/delete). A profile without its own
   `pfx/` reuses the data folder's prefix. Tests: `tests/test_profiles.py`.
 
+### Upscaler (next release, fork)
+- **[Video] Upscaler for gamescope** (`off` default, `fsr1`, `nis`, `sgsr`; also in
+  **Controls & Banapass → Vídeo**): gamescope already scales the configured render size to the
+  monitor; this picks FSR 1 / NIS / SGSR instead of the linear filter (`-F`, plus
+  `UpscalerSharpness` for FSR 1 and NIS). The game, `CustomResolution` and the high-res guest
+  patches are unchanged - only the final scale differs. Needs a gamescope with `-F/--filter`;
+  without gamescope the launcher warns and keeps linear scaling. FSR 3/4 and frame generation are
+  not available on this lane (they need the main project's native renderer). Tests:
+  `tests/test_upscaler.py`.
+
 
 ### Camera QR scanning (next release, fork)
 - **Game QR codes through the camera** (`[Camera] QRScan = 1`, `QRInterval = 6`, also in

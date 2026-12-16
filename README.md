@@ -263,6 +263,33 @@ Under gamescope the virtual screen is already the configured size.
 > 1360x768 control is still required before claiming full high-resolution rendering.
 > Keep 1360x768 unless you are testing.
 
+### Upscaling (Linux, gamescope)
+
+On Linux the game already runs inside gamescope when it is installed, and gamescope
+scales the configured render size to your monitor. That scale is linear by default
+(blurry). `[Video] Upscaler` picks a sharper spatial filter instead:
+
+```ini
+[Video]
+Upscaler = fsr1          ; off (default) · fsr1 · nis · sgsr
+UpscalerSharpness = 2    ; 0 = maximum sharpening, 20 = minimum (fsr1/nis)
+```
+
+The launcher passes the matching gamescope arguments (`-F fsr` / `-F nis` /
+`-F sgsr`, plus `--sharpness` for FSR 1 and NIS). The game still renders at
+`CustomResolution` and the high-res patches above still apply to it: only the final
+scale from that picture to your monitor changes. It needs gamescope (the same one used
+for steady full screen); if gamescope is disabled or older than the `-F/--filter`
+option, the launcher prints a warning and keeps linear scaling. The same option is in
+**Controls & Banapass → Vídeo**.
+
+FSR 3, FSR 4 and frame generation are **not** available in Arcade GDX. They are
+temporal upscalers that need depth, motion vectors and a jittered projection from the
+renderer; Arcade GDX runs the original Windows executable under Wine and cannot feed
+them. They belong to the main project's native recompilation lane
+(`docs/plans/upscalers.md` there). The spatial filters above are the subset that only
+needs gamescope's final picture.
+
 ## Banapass cards
 
 - Cards are JSON files in `recompdata/cards/`. Create, rename, delete, import and export them in

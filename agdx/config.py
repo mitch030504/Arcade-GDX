@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QRadioButton, QScrollArea, QSlider, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
                                QWidget, QButtonGroup, QSizePolicy)
 
-from . import analog, identity as idmod, paths, plat, profiles, resolution
+from . import analog, identity as idmod, paths, plat, profiles, resolution, upscaler
 from . import clone as clone_plane
 from .i18n import tx
 
@@ -1267,10 +1267,30 @@ class MainWindow(QMainWindow):
         self.v_highres.setToolTip(tx("Corrige a configuração de vídeo do jogo, a interface 2D e os alvos da água para a resolução escolhida. Só tem efeito quando a resolução é diferente de 1360x768; a validação ao vivo em 1440p ainda está pendente."))
         self.v_highres.setChecked(self.cfg.getint("Video", "HighResPatches", fallback=1) == 1)
         self.v_highres.toggled.connect(self.on_opt)
+        self.v_upscaler = QComboBox()
+        for val, text in (("off", "Desligado (escala linear)"), ("fsr1", "FSR 1 (AMD)"),
+                          ("nis", "NIS (NVIDIA)"), ("sgsr", "SGSR (Snapdragon)")):
+            self.v_upscaler.addItem(tx(text), val)
+        cur_up = upscaler.parse_upscaler(self.cfg.get("Video", "Upscaler", fallback=upscaler.DEFAULT)) \
+            or upscaler.DEFAULT
+        self.v_upscaler.setCurrentIndex(max(0, self.v_upscaler.findData(cur_up)))
+        self.v_upscaler.setToolTip(tx("Só no Linux com gamescope: o jogo continua renderizando na resolução escolhida e o gamescope amplia a imagem para a tela com este filtro (FSR 1, NIS ou SGSR). FSR 3 e geração de quadros não existem nesta lane: precisam do renderizador nativo do projeto principal."))
+        self.v_upscaler.currentIndexChanged.connect(self.on_opt)
+        self.v_sharp = QSpinBox()
+        self.v_sharp.setRange(upscaler.SHARPNESS_MIN, upscaler.SHARPNESS_MAX)
+        self.v_sharp.setValue(upscaler.parse_sharpness(
+            self.cfg.get("Video", "UpscalerSharpness", fallback=str(upscaler.SHARPNESS_DEFAULT))))
+        self.v_sharp.setToolTip(tx("Nitidez do filtro: 0 = máxima, 20 = mínima (padrão 2). Só vale para FSR 1 e NIS."))
+        self.v_sharp.valueChanged.connect(self.on_opt)
+        if paths.WINDOWS:
+            self.v_upscaler.setEnabled(False)
+            self.v_sharp.setEnabled(False)
         vl.addWidget(self.v_limit, 0, 0, 1, 2); vl.addWidget(self.v_vsync, 1, 0, 1, 2)
         vl.addWidget(QLabel(tx("Modo de tela (Windows)")), 2, 0); vl.addWidget(self.v_mode, 2, 1)
         vl.addWidget(QLabel(tx("Resolução de renderização (LxA)")), 3, 0); vl.addWidget(self.v_res, 3, 1)
-        vl.addWidget(self.v_highres, 4, 0, 1, 2)
+        vl.addWidget(QLabel(tx("Upscaler (Linux, gamescope)")), 4, 0); vl.addWidget(self.v_upscaler, 4, 1)
+        vl.addWidget(QLabel(tx("Nitidez do upscaler")), 5, 0); vl.addWidget(self.v_sharp, 5, 1)
+        vl.addWidget(self.v_highres, 6, 0, 1, 2)
         self.v_limit.toggled.connect(self.on_opt); self.v_vsync.toggled.connect(self.on_opt)
         self.v_mode.currentIndexChanged.connect(self.on_opt)
         side.addWidget(vg)
@@ -1403,6 +1423,10 @@ class MainWindow(QMainWindow):
             if self.v_res.currentText().strip() != res:
                 self.v_res.setEditText(res)
             self.cfg.set("Video", "CustomResolution", res)
+        if hasattr(self, "v_upscaler"):
+            if not self.cfg.has_section("Video"): self.cfg.add_section("Video")
+            self.cfg.set("Video", "Upscaler", self.v_upscaler.currentData())
+            self.cfg.set("Video", "UpscalerSharpness", str(self.v_sharp.value()))
         # o servidor local também grava o [Card] (janela de escolha): não sobrescrever com valor velho
         if hasattr(self, "_ini_mtime") and os.path.exists(INI) and os.path.getmtime(INI) != self._ini_mtime:
             disk = configparser.ConfigParser(interpolation=None, strict=False); disk.optionxform = str
@@ -1467,6 +1491,9 @@ class MainWindow(QMainWindow):
             self.combined_axis.setValue(2); self.prefer_wheel.setChecked(True)
         if hasattr(self, "v_res"):
             self.v_res.setEditText(resolution.DEFAULT)
+        if hasattr(self, "v_upscaler"):
+            self.v_upscaler.setCurrentIndex(max(0, self.v_upscaler.findData(upscaler.DEFAULT)))
+            self.v_sharp.setValue(upscaler.SHARPNESS_DEFAULT)
         self.save()
 
     # -------------------------------------------------- perfis

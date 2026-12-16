@@ -107,6 +107,16 @@ EN = {
     "Escalar cena, interface e água do jogo (A6)": "Scale the game's scene, UI and water (A6)",
     "Corrige a configuração de vídeo do jogo, a interface 2D e os alvos da água para a resolução escolhida. Só tem efeito quando a resolução é diferente de 1360x768; a validação ao vivo em 1440p ainda está pendente.":
         "Fixes the game's video config, 2D UI and water targets for the chosen resolution. Only effective when the resolution differs from 1360x768; live 1440p validation is still pending.",
+    "Upscaler (Linux, gamescope)": "Upscaler (Linux, gamescope)",
+    "Desligado (escala linear)": "Off (linear scaling)",
+    "FSR 1 (AMD)": "FSR 1 (AMD)",
+    "NIS (NVIDIA)": "NIS (NVIDIA)",
+    "SGSR (Snapdragon)": "SGSR (Snapdragon)",
+    "Só no Linux com gamescope: o jogo continua renderizando na resolução escolhida e o gamescope amplia a imagem para a tela com este filtro (FSR 1, NIS ou SGSR). FSR 3 e geração de quadros não existem nesta lane: precisam do renderizador nativo do projeto principal.":
+        "Linux with gamescope only: the game keeps rendering at the chosen resolution and gamescope scales the picture to the screen with this filter (FSR 1, NIS or SGSR). FSR 3 and frame generation do not exist on this lane: they need the main project's native renderer.",
+    "Nitidez do upscaler": "Upscaler sharpness",
+    "Nitidez do filtro: 0 = máxima, 20 = mínima (padrão 2). Só vale para FSR 1 e NIS.":
+        "Filter sharpness: 0 = maximum, 20 = minimum (default 2). Only applies to FSR 1 and NIS.",
     # binding names (config.describe)
     "clique analógico esq.": "left stick click",
     "clique analógico dir.": "right stick click",
