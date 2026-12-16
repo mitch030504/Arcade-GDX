@@ -16,6 +16,7 @@
 #include <ws2tcpip.h>
 #include "hook.h"
 #include "camera_transform.h"
+#include "qr.h"
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfobjects.h>
@@ -51,6 +52,8 @@ static uint8_t g_frame[CAM_BYTES];
 static uint8_t g_live[CAM_BYTES];
 static SOCKET g_cam_sock = INVALID_SOCKET;
 static unsigned g_cam_frames;
+static QrScanState g_qr_state;
+static unsigned g_qr_frames;
 
 // SMPTE-ish bars in YUY2 so a captured frame is obviously synthetic.
 static void frame_init(void)
@@ -122,6 +125,23 @@ static void frame_transform(uint8_t *dst, const uint8_t *src)
     camera_frame_transform(dst, src, CAM_W, CAM_H,
                            cfg_int("Camera", "Rotation", 0),
                            cfg_int("Camera", "Mirror", 0));
+}
+
+/* Decode game promo QR codes from the frames the game already receives. The
+ * frame is scanned after Rotation/Mirror, matching the bytes the guest sees.
+ * Scanning every few frames keeps the CPU cost small; QRInterval=1 scans all.
+ * The decoded allowlist index is handed to the game thread in ctrl.c, which
+ * calls the game's own award routine 0x007F3C30. */
+static void qr_scan_sample(const uint8_t *frame)
+{
+    int interval, tok;
+    if (!cfg_int("Camera", "QRScan", 1)) return;
+    interval = cfg_int("Camera", "QRInterval", 6);
+    if (interval < 1) interval = 1;
+    if (interval > 300) interval = 300;
+    if (++g_qr_frames % (unsigned)interval) return;
+    tok = qr_scan_yuy2(&g_qr_state, frame, CAM_W, CAM_H);
+    if (tok >= 0) qr_token_found(tok);
 }
 
 // ---------------------------------------------------------------- activate
@@ -352,6 +372,7 @@ static HRESULT WINAPI st_request_sample(void *This, IUnknown *token)
     if (SUCCEEDED(hr)) {
         const uint8_t *src = cam_feed_read(g_live) ? g_live : g_frame;
         frame_transform(dst, src);
+        qr_scan_sample(dst);
         IMFMediaBuffer_Unlock(buf);
         IMFMediaBuffer_SetCurrentLength(buf, CAM_BYTES);
         IMFSample_AddBuffer(sample, buf);

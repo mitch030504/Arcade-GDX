@@ -189,6 +189,10 @@ EN = {
     "Itens de código promocional (QR) liberados": "QR promo items unlocked",
     "Personagens e karts que no fliperama vinham por QR code ficam disponíveis no seu Banapass":
         "Characters and karts that arcades gave out with QR codes are unlocked on your Banapass",
+    "Ler códigos QR pela câmera": "Read QR codes from the camera",
+    "Reconhece os códigos especiais do jogo e libera a recompensa do código lido. Com os itens promocionais gerais desligados, só os códigos escaneados desbloqueiam.":
+        "Recognises the game's special codes and unlocks the scanned code's reward. With the general promo items option off, only scanned codes unlock.",
+    "Escanear QR a cada N quadros": "Scan QR every N frames",
     "Narrador nas corridas": "Race narrator",
     "Voz do locutor comentando a corrida": "The announcer's voice commenting the race",
     "Boot rápido (carregamento do gabinete mais curto)": "Fast boot (shorter cabinet loading)",

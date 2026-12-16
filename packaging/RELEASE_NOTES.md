@@ -11,6 +11,16 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 [Visual C++ 2010 Redistributable **x86**](https://www.microsoft.com/download/details.aspx?id=26999) and the
 [DirectX End-User Runtime (June 2010)](https://www.microsoft.com/download/details.aspx?id=8109). See the README for everything else.
 
+### Camera QR scanning (next release, fork)
+- **Game QR codes through the camera** (`[Camera] QRScan = 1`, `QRInterval = 6`, also in
+  **Controls & Banapass → Ajustes**): the fork's camera pipeline decodes the game's 28 fixed
+  24-character QR tokens (ported version-2/ECC-M reader from the main project) from the YUY2 frames
+  the loader already receives. A match is queued to the game thread, where the game's own
+  `0x007F3920`/`0x007F3C30` ownership check and award routine apply the exact token reward (A
+  outfits, B S1/S2/S3 lists, the 200-point rows and the token-27 one-shot flags). With
+  `[Options] PromoItems = 0` only codes actually shown to the camera unlock; the default remains
+  all promo items unlocked. Host tests: `hook/test/qr_test.c` (723 checks).
+
 ### Online matching (next release, fork, experimental)
 - **Independent world matchmaking (2 or 4 players)**: enable **Controls & Banapass → Options →
   Partidas online** (`[Options] OnlineMatching = 1`) or `[Network] WorldService = 0` with a

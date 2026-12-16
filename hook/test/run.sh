@@ -14,6 +14,7 @@ $CC -O2 -Wall -Wextra -o "$OUT/input_schedule_test" src/input_map.c test/input_s
 $CC -O2 -Wall -Wextra -I src -o "$OUT/divlen_test" test/divlen_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/camera_transform_test" src/camera_transform.c test/camera_transform_test.c
 $CC -O2 -Wall -Wextra -I src -o "$OUT/video_res_test" src/video_res.c test/video_res_test.c
+$CC -O2 -Wall -Wextra -o "$OUT/qr_test" src/qr.c test/qr_fixture.c test/qr_test.c -lm
 
 "$OUT/ffb_map_test"
 "$OUT/ffb_logic_test"
@@ -22,4 +23,5 @@ $CC -O2 -Wall -Wextra -I src -o "$OUT/video_res_test" src/video_res.c test/video
 "$OUT/divlen_test"
 "$OUT/camera_transform_test"
 "$OUT/video_res_test"
+"$OUT/qr_test"
 echo "hook/test: all host tests passed"

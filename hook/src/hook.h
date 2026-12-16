@@ -59,5 +59,8 @@ void ffb_shutdown(void);
 // camera.c
 int camera_hooks(HMODULE exe);
 
+// qr.c / ctrl.c: a camera QR frame matched the allowlist (game thread applies it)
+void qr_token_found(int token);
+
 // dinput.c
 void *dinput_game_device(void);   // the game's own (exclusive) FFB device, or NULL

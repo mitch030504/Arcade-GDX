@@ -32,6 +32,10 @@ cards that keep your progress, controller setup in a window, and the English fan
   the camera and card-vendor checks.
 - 📷 **PC camera as NamCam (Linux/Wine).** Turn on the camera in the settings window to use a webcam
   as the cabinet camera, with rotation and mirror options (uses `ffmpeg` when available).
+  With the camera on, the loader also reads the game's 28 promo QR codes from the frames and unlocks
+  the matching reward through the game's own award routine (`[Camera] QRScan`, `QRInterval`; the
+  settings window has the same controls). By default all QR promo items are already unlocked; set
+  `[Options] PromoItems = 0` to unlock only the codes you actually show to the camera.
 - 💳 **Offline Banapass.** A local server (127.0.0.1 only) answers the game the way the Banapassport
   servers did. Each card is a file with its own player name, unlocks and progress; nothing goes
   to the internet and no real card is copied or faked.

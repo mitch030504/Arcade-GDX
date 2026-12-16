@@ -833,21 +833,31 @@ class MainWindow(QMainWindow):
         self.cam_mirror.setChecked(self.cfg.getint("Camera", "Mirror", fallback=0) == 1)
         self.cam_mirror.toggled.connect(self.on_opt)
         ol.addWidget(self.cam_mirror, 5, 0, 1, 3)
+        self.cam_qr = QCheckBox(tx("Ler códigos QR pela câmera"))
+        self.cam_qr.setToolTip(tx("Reconhece os códigos especiais do jogo e libera a recompensa do código lido. "
+                                  "Com os itens promocionais gerais desligados, só os códigos escaneados desbloqueiam."))
+        self.cam_qr.setChecked(self.cfg.getint("Camera", "QRScan", fallback=1) == 1)
+        self.cam_qr.toggled.connect(self.on_opt)
+        ol.addWidget(self.cam_qr, 6, 0, 1, 3)
+        self.cam_qr_interval = QSpinBox(); self.cam_qr_interval.setRange(1, 60)
+        self.cam_qr_interval.setValue(max(1, min(60, self.cfg.getint("Camera", "QRInterval", fallback=6))))
+        self.cam_qr_interval.valueChanged.connect(self.on_opt)
+        ol.addWidget(QLabel(tx("Escanear QR a cada N quadros")), 7, 0); ol.addWidget(self.cam_qr_interval, 7, 1)
         self.pedal_mode = QComboBox()
         self.pedal_mode.addItem(tx("Pedais separados"), "separate")
         self.pedal_mode.addItem(tx("Pedal combinado (um eixo)"), "combined")
         pm = self.cfg.get("Analog", "PedalMode", fallback="separate").strip().lower()
         self.pedal_mode.setCurrentIndex(max(0, self.pedal_mode.findData(pm)))
         self.pedal_mode.currentIndexChanged.connect(self.on_opt)
-        ol.addWidget(QLabel(tx("Modo dos pedais")), 6, 0); ol.addWidget(self.pedal_mode, 6, 1)
+        ol.addWidget(QLabel(tx("Modo dos pedais")), 8, 0); ol.addWidget(self.pedal_mode, 8, 1)
         self.combined_axis = QSpinBox(); self.combined_axis.setRange(1, 6)
         self.combined_axis.setValue(self.cfg.getint("Analog", "CombinedAxis", fallback=2))
         self.combined_axis.valueChanged.connect(self.on_opt)
-        ol.addWidget(QLabel(tx("Eixo do pedal combinado")), 7, 0); ol.addWidget(self.combined_axis, 7, 1)
+        ol.addWidget(QLabel(tx("Eixo do pedal combinado")), 9, 0); ol.addWidget(self.combined_axis, 9, 1)
         self.prefer_wheel = QCheckBox(tx("Preferir volante a controle nos eixos"))
         self.prefer_wheel.setChecked(self.cfg.getint("General", "PreferWheel", fallback=1) == 1)
         self.prefer_wheel.toggled.connect(self.on_opt)
-        ol.addWidget(self.prefer_wheel, 8, 0, 1, 3)
+        ol.addWidget(self.prefer_wheel, 10, 0, 1, 3)
         self.on_opt(init=True)
         side.addWidget(opt)
 
@@ -1000,6 +1010,9 @@ class MainWindow(QMainWindow):
             if not self.cfg.has_option("Camera", "Port"): self.cfg.set("Camera", "Port", "9202")
             self.cfg.set("Camera", "Rotation", str(self.cam_rot.currentData()))
             self.cfg.set("Camera", "Mirror", "1" if self.cam_mirror.isChecked() else "0")
+            if hasattr(self, "cam_qr"):
+                self.cfg.set("Camera", "QRScan", "1" if self.cam_qr.isChecked() else "0")
+                self.cfg.set("Camera", "QRInterval", str(self.cam_qr_interval.value()))
         if hasattr(self, "opts"):
             for k, cb in self.opts.items(): self.cfg.set("Options", k, "1" if cb.isChecked() else "0")
         if hasattr(self, "v_mode"):
@@ -1054,6 +1067,8 @@ class MainWindow(QMainWindow):
         for key, r in self.rows.items(): r.set_bindings(parse_list(DEFAULTS[key]))
         self.dead.setValue(12); self.speed.setValue(6); self.focus.setChecked(True)
         self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(False)
+        if hasattr(self, "cam_qr"):
+            self.cam_qr.setChecked(True); self.cam_qr_interval.setValue(6)
         if hasattr(self, "f_force"):
             self.f_force.setChecked(True); self.f_gain.setValue(70); self.f_trace.setChecked(False)
         if hasattr(self, "pedal_mode"):

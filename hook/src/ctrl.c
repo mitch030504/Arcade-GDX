@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include "hook.h"
 #include <string.h>
+#include "qr.h"
 
 typedef struct { char path[128]; } note;
 static DWORD WINAPI notify_thread(LPVOID p) {
@@ -83,8 +84,17 @@ static int grant_promo(void) {
     return n;
 }
 // chamado depois de cada Present, no fio do jogo
+static volatile LONG g_qr_pending = -1;
+static void qr_apply_token(int token);
+void qr_token_found(int token) {
+    if (token < 0 || token >= QR_TOKEN_COUNT) return;
+    InterlockedExchange(&g_qr_pending, token);
+    hlog("QR: codigo reconhecido na camera (indice %d)", token);
+}
 void promo_tick(void) {
     static int k, on = -1, allk = -1;
+    int qt = InterlockedExchange(&g_qr_pending, -1);
+    if (qt >= 0) qr_apply_token(qt);
     if (++k % 30) return;
     if (allk < 0) { char e[4]; allk = GetEnvironmentVariableA("MKDX_ALLKARTS", e, sizeof e) > 0 ? atoi(e) : 0; }
     if (allk) {   // teste: todos os karts marcados como possuídos
@@ -111,6 +121,44 @@ static int bytes_eq(uint8_t *a, const char *hex) {
 static void put_bytes(uint8_t *a, const void *d, size_t n) {
     DWORD old; VirtualProtect(a, n, PAGE_EXECUTE_READWRITE, &old);
     memcpy(a, d, n); VirtualProtect(a, n, old, &old); FlushInstructionCache(GetCurrentProcess(), a, n);
+}
+
+/* QR unlock: feed a synthetic clQRReadScene to the game's own award routine
+ * (0x007F3C30, stdcall, one scene argument). That routine checks ownership,
+ * grants the A outfit or B lists/value, updates the "new unlock" vectors and
+ * sets the token-27 one-shot flags exactly like a real scan, so the fork does
+ * not reinvent the unlock semantics. Runs on the game thread after Present. */
+static void qr_apply_token(int token) {
+    uint8_t *P = *(uint8_t**)EVA(0xEAEE5C);
+    uint8_t *ctx = *(uint8_t**)EVA(0xEAEE6C);
+    uint8_t scene[QR_SCENE_SIZE];
+    typedef unsigned char (__stdcall *qr_check_fn)(void *);
+    typedef void (__stdcall *qr_award_fn)(void *);
+    static int ready = -1;
+    if (!P || IsBadWritePtr(P, 0x2800)) {
+        hlog("QR: jogador indisponivel; token %d ignorado", token);
+        return;
+    }
+    if (!ctx || IsBadWritePtr(ctx + 0x78, 4)) {
+        hlog("QR: estado do jogo indisponivel; token %d ignorado", token);
+        return;
+    }
+    if (ready < 0) {
+        ready = bytes_eq(EVA(0x7F3920), "558bec83ec145356578b7d08") &&
+                bytes_eq(EVA(0x7F3C30), "558bec83ec14568b7508");
+        if (!ready) hlog("QR: rotinas de premiacao 0x007F3920/0x007F3C30 nao encontradas nesta versao");
+    }
+    if (!ready) return;
+    if (!qr_scene_for_token(token, scene)) return;
+    /* 0x007F3920 fills the A/B row + value fields and returns AL=1 when the
+     * token's reward is already fully owned; then 0x007F3C30 applies the grant.
+     * This is the same two-call sequence the guest uses on the award screen. */
+    if (((qr_check_fn)EVA(0x7F3920))(scene) & 0xFF) {
+        hlog("QR: token %d ja estava desbloqueado", token);
+        return;
+    }
+    ((qr_award_fn)EVA(0x7F3C30))(scene);
+    hlog("QR: recompensa do token %d aplicada pela rotina do jogo", token);
 }
 
 volatile int g_turbo, g_frames; void *present_ret, *seq_ret;
