@@ -130,8 +130,28 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   the five 1360x768 water G-buffer targets scale with the scene while the fixed 1280x640 reflection
   and 480x480/256x256 targets stay as designed, and the QR camera preview rectangle is scaled.
   Every site is byte-guarded against `MK_AGP3_FINAL.exe` 1.18.16 and does nothing at 1360x768.
+- **Wine/ASLR fix:** the DXUT video-config callback guard now accounts for the PE base relocation
+  (the stored `0x76FA00` immediate becomes `0x76FA00 + base - 0x400000` when Wine or Windows loads
+  the exe away from its preferred base). Before, the callback was skipped in that case and the
+  game's video-config/screen-mode objects kept their 1360x768 and 1920x1080 constructor defaults,
+  so the scene used the wrong aspect.
 - **Still live-validation pending:** the 1440p path is host-tested, not yet proven in a real race
   with a 1360x768 control. Keep `1360x768` unless you are testing.
+
+### Ultrawide 21:9 / 32:9 (next release, fork, experimental)
+- **Ultrawide presets**: `2560x1080` and `3440x1440` (21:9), `3840x1080` and `5120x1440` (32:9) in the
+  same `[Video] CustomResolution` field, with the aspect shown next to it in the settings window.
+- **The 3D scene fills the frame**: the camera aspect is the frame width/height and the projection
+  keeps the vertical FOV, so the sides extend (Hor+) instead of the image stretching or cropping.
+  The size comes from the existing A6 config/screen-object patch, so this needs no new guest site.
+- **`[Video] UIAspect`** (also in **Controls & Banapass → Vídeo**): `safe` (default) keeps the
+  cabinet's 16:9 2D interface centred (pillarbox on 21:9/32:9, HUD/text/QR preview unstretched);
+  `stretch` maps the design canvas to the whole frame like A6 did. Identical at 16:9.
+- gamescope keeps aspect-preserving `fit` scaling, so render size ≠ monitor letterboxes rather than
+  distorts; the upscaler filter still applies to that scale.
+- Host tests: `hook/test/highres_test.c` (16:9 / 21:9 / 32:9 / 4:3 fit, ortho and QR mapping) and
+  `tests/test_resolution.py` (presets, aspect labels, the same fit values). Live 21:9/32:9 captures
+  are still pending, like the 1440p path.
 
 ### Controller fixes (next release, fork)
 - **Test Mode navigation can be scripted**: `[Test] KeysAtMs` in `mkdxhook.ini` (or

@@ -78,6 +78,17 @@ class TestGamescopeCommand(unittest.TestCase):
             ["gamescope", "-w", "1360", "-h", "768",
              "-F", "sgsr", "-f", "-S", "fit", "--"])
 
+    def test_ultrawide_keeps_aspect_preserving_fit(self):
+        """21:9/32:9 render sizes still scale with -S fit (never stretched)."""
+        self.assertEqual(
+            play.gamescope_command((3440, 1440), (3440, 1440)),
+            ["gamescope", "-w", "3440", "-h", "1440",
+             "-W", "3440", "-H", "1440", "-f", "-S", "fit", "--"])
+        self.assertEqual(
+            play.gamescope_command((3840, 1080), (5120, 1440)),
+            ["gamescope", "-w", "3840", "-h", "1080",
+             "-W", "5120", "-H", "1440", "-f", "-S", "fit", "--"])
+
 
 class TestUpscalerSettings(unittest.TestCase):
     def _write_ini(self, text):

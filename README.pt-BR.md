@@ -33,12 +33,15 @@
 - **Perfis:** conjuntos nomeados de configuração, saves e (se quiser) prefixo Wine.
   `--profile NOME` na linha de comando ou a caixa de perfis em **Controles e idioma**. O perfil
   padrão é a própria pasta de dados: nada muda para quem não usa (veja o README em inglês).
-- **Resolução de renderização configurável (experimental):** `[Video] CustomResolution` no
-  `mkdxhook.ini` (padrão `1360x768`, também em **Controles e idioma → Vídeo**), ex.: `1920x1080`.
+- **Resolução de renderização configurável, com 21:9 e 32:9 (experimental):**
+  `[Video] CustomResolution` no `mkdxhook.ini` (padrão `1360x768`, também em **Controles e idioma
+  → Vídeo**), ex.: `1920x1080`, `2560x1080`/`3440x1440` (21:9) ou `3840x1080`/`5120x1440` (32:9).
   Com `[Video] HighResPatches = 1` (padrão) o loader também corrige a configuração de vídeo do jogo,
-  a interface 2D, os alvos da água e a prévia da câmera para a resolução escolhida; a validação ao
-  vivo em 1440p ainda está pendente. As métricas de janela/monitor do sistema não são alteradas
-  (o A5 já fixa o modo e a swap chain do D3D). Veja o README em inglês.
+  a interface 2D, os alvos da água e a prévia da câmera para a resolução escolhida. A cena 3D usa a
+  tela inteira (o campo de visão alarga nas ultrawide); a interface 2D fica centrada na área 16:9 do
+  gabinete com `[Video] UIAspect = safe` (padrão; `stretch` estica, como antes). A validação ao vivo
+  em 1440p e nas ultrawide ainda está pendente. As métricas de janela/monitor do sistema não são
+  alteradas (o A5 já fixa o modo e a swap chain do D3D). Veja o README em inglês.
 
 ## Como usar
 

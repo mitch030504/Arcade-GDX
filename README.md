@@ -58,9 +58,10 @@ cards that keep your progress, controller setup in a window, and the English fan
 - ⚡ **Fast boot**: the cabinet loading goes from about 80 s to about 35 s to the attract demo. The NOTICE screen is shown by default (like the cabinet and TeknoParrot's `SkipNoticeScreen = 0`); `SkipNotice = 1` (or `MKDX_SKIP_NOTICE=1`) skips it. Both are options.
 - 🖥️ **Steady full screen on Linux.** With gamescope installed, Alt+Tab never leaves the picture
   stuck in a corner.
-- 🖥️ **Custom render size (experimental).** `[Video] CustomResolution` (default `1360x768`, also
-  in **Controls & Banapass → Video**) sets the back-buffer/swap-chain size, e.g. `1920x1080`, and
-  `HighResPatches` scales the game's video config, 2D UI, water targets and QR preview with it; see
+- 🖥️ **Custom render size and ultrawide (experimental).** `[Video] CustomResolution` (default
+  `1360x768`, also in **Controls & Banapass → Video**) sets the back-buffer/swap-chain size, e.g.
+  `1920x1080`, with 21:9 and 32:9 presets, and `HighResPatches` scales the game's video config,
+  2D UI, water targets and QR preview with it; see
   [Video and custom resolution](#video-and-custom-resolution) for limits and the rendering caveat.
 - 🧑‍🤝‍🧑 **Profiles.** Named sets of settings, saves and (optionally) a Wine prefix:
   `--profile NAME` or the profile box in the settings window. The default profile is the data
@@ -256,12 +257,41 @@ session) plus the monitor extent it uses to keep the window on screen, and
 reporting a larger fake monitor would push the window off a smaller desktop.
 Under gamescope the virtual screen is already the configured size.
 
+#### Ultrawide (21:9 and 32:9)
+
+The same resolution field takes the usual ultrawide sizes (`2560x1080` and
+`3440x1440` for 21:9, `3840x1080` and `5120x1440` for 32:9; they are in the
+preset list). Two things are handled differently from a plain stretch:
+
+- **The 3D scene uses the whole frame.** The game builds its camera aspect from
+  the screen width/height it is given, and its projection keeps the vertical
+  field of view (`m00 = (1/tan(fov/2))/aspect`, `m11 = 1/tan(fov/2)`). A wider
+  frame therefore shows more of the track at the sides - the usual ultrawide
+  "Hor+" behaviour - with no stretching and no vertical crop. Nothing is
+  patched for this: it follows from the size the high-res patches already
+  publish.
+- **The 2D interface stays in a centred 16:9 area by default.** `[Video]
+  UIAspect = safe` keeps the cabinet's 16:9 presentation: on 21:9/32:9 the HUD,
+  menus, text and the QR camera preview keep their shape and are pillarboxed
+  instead of stretched horizontally. `UIAspect = stretch` keeps the older A6
+  behaviour (design canvas mapped to the whole frame). At exactly 16:9 both
+  are identical. The 3D scene is never affected by this option.
+
+gamescope is started with aspect-preserving `fit` scaling (`-S fit`), so if the
+chosen render size differs from the monitor the picture is letterboxed rather
+than distorted; the upscaler filter still applies to that scale. Known limits:
+the 2D layer is authored at 1360x768, so at 32:9 the safe interface only uses
+half of that layer's width (it can look slightly softer than at 16:9, while
+`stretch` uses the full width but distorts); full-screen 2D backgrounds are
+pillarboxed like everything else. The ultrawide policy is host-tested, not yet
+captured live at 21:9/32:9.
+
 > [!WARNING]
 > **Non-default resolutions are still experimental.** The guest patches are
 > byte-guarded against `MK_AGP3_FINAL.exe` 1.18.16 and are host-tested, but the fork's
 > 1440p path has not been validated live yet: a race/menu capture at 2560x1440 plus a
 > 1360x768 control is still required before claiming full high-resolution rendering.
-> Keep 1360x768 unless you are testing.
+> The 21:9/32:9 UI policy is host-tested only. Keep 1360x768 unless you are testing.
 
 ### Upscaling (Linux, gamescope)
 

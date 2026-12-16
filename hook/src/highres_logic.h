@@ -39,14 +39,11 @@
  * address is not inside the exe image (bound is generous: image < 16 MiB). */
 uint32_t highres_pref_va(uint32_t live, uint32_t exe_base);
 
-/* Rounded a*b/c used for design-pixel scaling (matches the main project's
- * QR preview arithmetic: round half away from zero, negative-safe). */
-int32_t highres_scale_dim(int32_t value, int32_t screen, int32_t design);
-
 /* Scales x,y,w,h of the QR preview rectangle from the 1360x768 design canvas
- * to a screen_w x screen_h surface in place.  Returns 1 when it changed,
- * 0 for a null/non-positive size or when already at the design size. */
-int highres_scale_rect(int32_t screen_w, int32_t screen_h, int32_t rect[4]);
+ * to a screen_w x screen_h surface in place, following ui_mode (the safe fit
+ * centres the design layer).  Returns 1 when it changed, 0 for a
+ * null/non-positive size or when already at the design size. */
+int highres_scale_rect(int32_t screen_w, int32_t screen_h, int ui_mode, int32_t rect[4]);
 
 /* True when a 0x00836FC0 call comes from the water RT block and requests one
  * of the five 1360x768 fmt=28 targets (ret_va in preferred-base space). */
@@ -61,15 +58,44 @@ int highres_qr_match(uint32_t ret_va);
 int highres_water_frame(uint32_t frame[4], uint32_t exe_base,
                         uint32_t rw, uint32_t rh);
 
+/* Aspect policy for the 2D UI at a render size that is not the cabinet 16:9.
+ *
+ * The 3D scene always uses the full render extent: the guest camera aspect is
+ * screen width/height (integer fields loaded with fild/fidiv at 0x008316C1/CE)
+ * and the symmetric projection builder keeps the vertical FOV
+ * (m00 = (1/tan(fov/2))/aspect, m11 = 1/tan(fov/2)), so a wider frame widens
+ * the horizontal view instead of stretching it.
+ *
+ * The 2D UI is authored at 1360x768.  SAFE keeps the cabinet's 16:9
+ * presentation centred (pillarbox on wider frames, letterbox on taller ones),
+ * so design-space sprites keep their proportion; STRETCH is the A6 behaviour
+ * that maps the design canvas to the whole frame. */
+#define HIGHRES_UI_SAFE 0
+#define HIGHRES_UI_STRETCH 1
+
+typedef struct {
+    float kx;   /* fraction of the frame width the 16:9 area occupies */
+    float ky;   /* fraction of the frame height the 16:9 area occupies */
+} HighresFit;
+
+/* Centred 16:9 fit of the frame: (1,1) at 16:9, (<1,1) on wider frames,
+ * (1,<1) on taller ones.  Mirrors agdx.resolution.fit_fractions. */
+HighresFit highres_ui_fit(int32_t screen_w, int32_t screen_h);
+
 /* Rewrites a live 0x0042A4F0 argument frame [ret, x, y, w, h] from the design
- * canvas to screen_w x screen_h at the QR preview call site.  Returns 1 when
- * the frame changed. */
+ * canvas to screen_w x screen_h at the QR preview call site, following the
+ * same UI aspect policy as highres_ortho_fix.  Returns 1 when the frame
+ * changed. */
 int highres_qr_frame(uint32_t frame[5], uint32_t exe_base,
-                     int32_t screen_w, int32_t screen_h);
+                     int32_t screen_w, int32_t screen_h, int ui_mode);
 
 /* Rewrites a column-major 4x4 UI ortho matrix built from the render size
  * (2/render_w, -2/render_h) to the 1360x768 design ortho, so design-space
  * sprites fill the viewport instead of the top-left quadrant.  Only matrices
- * that look like the full-screen sprite ortho are touched.  Returns 1 when
- * rewritten.  Ported from the main project's C10 fix. */
-int highres_ortho_fix(float m[16]);
+ * that look like the full-screen sprite ortho are touched.
+ *
+ * ui_mode HIGHRES_UI_SAFE additionally keeps the cabinet 16:9 area centred
+ * when the frame is not 16:9 (the matrix is scaled around the viewport
+ * centre); HIGHRES_UI_STRETCH is the plain A6 design ortho.
+ * Returns 1 when rewritten.  Ported from the main project's C10 fix. */
+int highres_ortho_fix(float m[16], int32_t screen_w, int32_t screen_h, int ui_mode);

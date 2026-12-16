@@ -1256,13 +1256,20 @@ class MainWindow(QMainWindow):
         self.v_mode.setCurrentIndex(max(0, self.v_mode.findData(cur)))
         self.v_mode.setToolTip(tx("Windows. Automático = janela sem borda. Na tela cheia exclusiva as janelas de cartão e pausa não aparecem por cima do jogo (tela preta). No Linux o gamescope cuida disso."))
         self.v_res = QComboBox(); self.v_res.setEditable(True)
-        for item in (resolution.DEFAULT, "1600x900", "1920x1080", "2560x1440", "3840x2160"):
+        for item in resolution.PRESETS:
             self.v_res.addItem(item)
         cur_res = resolution.parse_resolution(self.cfg.get("Video", "CustomResolution", fallback=resolution.DEFAULT))
         self.v_res.setEditText(cur_res or resolution.DEFAULT)
-        self.v_res.setToolTip(tx("Resolução do back buffer (swapchain), ex.: 1920x1080. O padrão do gabinete é 1360x768. Valores diferentes de 1360x768 são experimentais: a cena, a interface e a água/iluminação do jogo ainda podem assumir 1360x768."))
+        self.v_res.setToolTip(tx("Resolução do back buffer (swapchain), ex.: 1920x1080. O padrão do gabinete é 1360x768. Inclui presets 21:9 (2560x1080, 3440x1440) e 32:9 (3840x1080, 5120x1440). Valores diferentes de 1360x768 são experimentais: a cena, a interface e a água/iluminação do jogo ainda podem assumir 1360x768."))
         self.v_res.activated.connect(self.on_opt)
         if self.v_res.lineEdit(): self.v_res.lineEdit().editingFinished.connect(self.on_opt)
+        self.v_res_aspect = QLabel()
+        self.v_res_aspect.setToolTip(tx("Proporção da resolução digitada (16:9 é o gabinete; 21:9 e 32:9 são as telas ultrawide)."))
+        res_row = QHBoxLayout(); res_row.addWidget(self.v_res, 1); res_row.addWidget(self.v_res_aspect)
+        update_aspect = lambda _t=None: self.v_res_aspect.setText(
+            resolution.aspect_label(*resolution.resolution_size(self.v_res.currentText())))
+        self.v_res.editTextChanged.connect(update_aspect)
+        update_aspect()
         self.v_highres = QCheckBox(tx("Escalar cena, interface e água do jogo (A6)"))
         self.v_highres.setToolTip(tx("Corrige a configuração de vídeo do jogo, a interface 2D e os alvos da água para a resolução escolhida. Só tem efeito quando a resolução é diferente de 1360x768; a validação ao vivo em 1440p ainda está pendente."))
         self.v_highres.setChecked(self.cfg.getint("Video", "HighResPatches", fallback=1) == 1)
@@ -1285,12 +1292,20 @@ class MainWindow(QMainWindow):
         if paths.WINDOWS:
             self.v_upscaler.setEnabled(False)
             self.v_sharp.setEnabled(False)
+        self.v_uiaspect = QComboBox()
+        for val, text in (("safe", "Manter 16:9 centrado (seguro)"), ("stretch", "Esticar para a tela inteira")):
+            self.v_uiaspect.addItem(tx(text), val)
+        cur_ui = self.cfg.get("Video", "UIAspect", fallback="safe").strip().lower()
+        self.v_uiaspect.setCurrentIndex(max(0, self.v_uiaspect.findData(cur_ui)))
+        self.v_uiaspect.setToolTip(tx("Interface 2D em telas ultrawide (21:9, 32:9): seguro mantém a área 16:9 do gabinete centrada, sem esticar o HUD; esticar usa a tela inteira, como antes. A cena 3D usa sempre a tela inteira (o campo de visão alarga)."))
+        self.v_uiaspect.currentIndexChanged.connect(self.on_opt)
         vl.addWidget(self.v_limit, 0, 0, 1, 2); vl.addWidget(self.v_vsync, 1, 0, 1, 2)
         vl.addWidget(QLabel(tx("Modo de tela (Windows)")), 2, 0); vl.addWidget(self.v_mode, 2, 1)
-        vl.addWidget(QLabel(tx("Resolução de renderização (LxA)")), 3, 0); vl.addWidget(self.v_res, 3, 1)
+        vl.addWidget(QLabel(tx("Resolução de renderização (LxA)")), 3, 0); vl.addLayout(res_row, 3, 1)
         vl.addWidget(QLabel(tx("Upscaler (Linux, gamescope)")), 4, 0); vl.addWidget(self.v_upscaler, 4, 1)
         vl.addWidget(QLabel(tx("Nitidez do upscaler")), 5, 0); vl.addWidget(self.v_sharp, 5, 1)
-        vl.addWidget(self.v_highres, 6, 0, 1, 2)
+        vl.addWidget(QLabel(tx("Interface 2D (ultrawide)")), 6, 0); vl.addWidget(self.v_uiaspect, 6, 1)
+        vl.addWidget(self.v_highres, 7, 0, 1, 2)
         self.v_limit.toggled.connect(self.on_opt); self.v_vsync.toggled.connect(self.on_opt)
         self.v_mode.currentIndexChanged.connect(self.on_opt)
         side.addWidget(vg)
@@ -1414,6 +1429,8 @@ class MainWindow(QMainWindow):
             self.cfg.set("Video", "VSync", "1" if self.v_vsync.isChecked() else "0")
             self.cfg.set("Video", "Borderless", self.v_mode.currentData())
             self.cfg.set("Video", "HighResPatches", "1" if self.v_highres.isChecked() else "0")
+            if hasattr(self, "v_uiaspect"):
+                self.cfg.set("Video", "UIAspect", self.v_uiaspect.currentData())
         if hasattr(self, "v_res"):
             if not self.cfg.has_section("Video"): self.cfg.add_section("Video")
             res = resolution.parse_resolution(self.v_res.currentText())
@@ -1491,6 +1508,8 @@ class MainWindow(QMainWindow):
             self.combined_axis.setValue(2); self.prefer_wheel.setChecked(True)
         if hasattr(self, "v_res"):
             self.v_res.setEditText(resolution.DEFAULT)
+        if hasattr(self, "v_uiaspect"):
+            self.v_uiaspect.setCurrentIndex(max(0, self.v_uiaspect.findData("safe")))
         if hasattr(self, "v_upscaler"):
             self.v_upscaler.setCurrentIndex(max(0, self.v_upscaler.findData(upscaler.DEFAULT)))
             self.v_sharp.setValue(upscaler.SHARPNESS_DEFAULT)

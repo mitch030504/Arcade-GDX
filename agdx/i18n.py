@@ -100,8 +100,15 @@ EN = {
     "Modo de tela (Windows)": "Screen mode (Windows)", "Botão 1 (Enter do menu de teste)": "Button 1 (test menu Enter)",
     "Item (botão direito do volante)": "Item (right wheel button)",
     "Resolução de renderização (LxA)": "Render resolution (WxH)",
-    "Resolução do back buffer (swapchain), ex.: 1920x1080. O padrão do gabinete é 1360x768. Valores diferentes de 1360x768 são experimentais: a cena, a interface e a água/iluminação do jogo ainda podem assumir 1360x768.":
-        "Back-buffer (swapchain) resolution, e.g. 1920x1080. The cabinet default is 1360x768. Values other than 1360x768 are experimental: the game's scene, UI and water/lighting may still assume 1360x768.",
+    "Resolução do back buffer (swapchain), ex.: 1920x1080. O padrão do gabinete é 1360x768. Inclui presets 21:9 (2560x1080, 3440x1440) e 32:9 (3840x1080, 5120x1440). Valores diferentes de 1360x768 são experimentais: a cena, a interface e a água/iluminação do jogo ainda podem assumir 1360x768.":
+        "Back-buffer (swapchain) resolution, e.g. 1920x1080. The cabinet default is 1360x768. Includes 21:9 presets (2560x1080, 3440x1440) and 32:9 presets (3840x1080, 5120x1440). Values other than 1360x768 are experimental: the game's scene, UI and water/lighting may still assume 1360x768.",
+    "Proporção da resolução digitada (16:9 é o gabinete; 21:9 e 32:9 são as telas ultrawide).":
+        "Aspect of the typed resolution (16:9 is the cabinet; 21:9 and 32:9 are ultrawide screens).",
+    "Interface 2D (ultrawide)": "2D interface (ultrawide)",
+    "Manter 16:9 centrado (seguro)": "Keep 16:9 centred (safe)",
+    "Esticar para a tela inteira": "Stretch to the whole screen",
+    "Interface 2D em telas ultrawide (21:9, 32:9): seguro mantém a área 16:9 do gabinete centrada, sem esticar o HUD; esticar usa a tela inteira, como antes. A cena 3D usa sempre a tela inteira (o campo de visão alarga).":
+        "2D interface on ultrawide screens (21:9, 32:9): safe keeps the cabinet's 16:9 area centred without stretching the HUD; stretch uses the whole screen as before. The 3D scene always uses the whole screen (the field of view widens).",
     "Resolução inválida. Use LARGURAxALTURA (ex.: 1920x1080), entre 320x240 e 7680x4320.":
         "Invalid resolution. Use WIDTHxHEIGHT (e.g. 1920x1080), between 320x240 and 7680x4320.",
     "Escalar cena, interface e água do jogo (A6)": "Scale the game's scene, UI and water (A6)",

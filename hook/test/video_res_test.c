@@ -49,6 +49,11 @@ int main(void) {
     expect_ok("01920x01080", 1920u, 1080u);
     expect_ok("640x480", 640u, 480u);
     expect_ok("1366x768", 1366u, 768u);
+    /* ultrawide presets: 21:9 and 32:9 */
+    expect_ok("2560x1080", 2560u, 1080u);
+    expect_ok("3440x1440", 3440u, 1440u);
+    expect_ok("3840x1080", 3840u, 1080u);
+    expect_ok("5120x1440", 5120u, 1440u);
 
     /* malformed and out-of-range values fall back to the cabinet default */
     expect_default(-1, "1920");

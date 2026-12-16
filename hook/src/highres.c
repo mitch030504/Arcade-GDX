@@ -18,6 +18,12 @@
  *      linux_qr_preview on 0x0042A4F0);
  *   4. the 2D UI ortho is forced to the 1360x768 design matrix (main C10 in
  *      d3dx10.c fx_var_write_host).
+ *
+ * Ultrawide ([Video] UIAspect): the 3D scene already follows the frame aspect
+ * (the guest camera aspect is screen width/height and the projection keeps the
+ * vertical FOV), so 21:9/32:9 widen the view.  The 2D UI keeps the cabinet's
+ * 16:9 presentation centred by default (pillarbox on wider frames) instead of
+ * stretching the design canvas; UIAspect=stretch keeps the A6 behaviour.
  */
 #include "hook.h"
 #include "highres_logic.h"
@@ -28,6 +34,7 @@
 static uint8_t *g_exe;
 static VideoRes g_render = { VIDEO_RES_CABINET_W, VIDEO_RES_CABINET_H };
 static int g_enabled;
+static int g_ui_mode = HIGHRES_UI_SAFE;
 
 #define EVA(x) (g_exe + ((x) - 0x400000))
 #define VA(x)  ((uintptr_t)EVA(x))
@@ -116,9 +123,17 @@ static int __stdcall h_cfg(void *a, void *b, void *c)
 
 static void install_cfg_callback(void)
 {
-    /* DXUT callback table: 0x83B7E0 stores 0x76FA00 at [renderer+0x39c]. */
-    if (!bytes_match(VA(0x83B7E0), "c7869c03000000fa7600")) {
-        hlog("highres: video config callback NAO encontrado");
+    /* DXUT callback table: 0x83B7E0 stores 0x76FA00 at [renderer+0x39c].
+     * The stored address is a PE base relocation: Wine (and Windows with
+     * ASLR) can load the exe away from 0x400000, so the immediate is
+     * 0x76FA00 + (base - 0x400000), not the raw preferred-base value. */
+    uint32_t delta = (uint32_t)((uintptr_t)g_exe - 0x400000u);
+    uint32_t want = 0x76FA00u + delta, got = 0;
+    if (bytes_match(VA(0x83B7E0), "c7869c030000"))
+        memcpy(&got, (void *)VA(0x83B7E6), sizeof got);
+    if (got != want) {
+        hlog("highres: video config callback NAO encontrado (base %08x, imediato %08x != %08x)",
+             delta, got, want);
         return;
     }
     o_cfg = (cfg_cb_t)VA(0x76FA00);
@@ -171,12 +186,14 @@ void highres_qr(uint32_t *frame)
     memcpy(before, frame + 1, sizeof before);
     if (highres_qr_frame(frame, (uint32_t)(uintptr_t)g_exe,
                          (int32_t)*(uint32_t *)(uintptr_t)(screen + 4),
-                         (int32_t)*(uint32_t *)(uintptr_t)(screen + 8)) && !said) {
-        hlog("highres: QR preview %d,%d %dx%d -> %d,%d %dx%d (%ux%u)",
+                         (int32_t)*(uint32_t *)(uintptr_t)(screen + 8),
+                         g_ui_mode) && !said) {
+        hlog("highres: QR preview %d,%d %dx%d -> %d,%d %dx%d (%s %ux%u)",
              (int)(int32_t)before[0], (int)(int32_t)before[1],
              (int)(int32_t)before[2], (int)(int32_t)before[3],
              (int)(int32_t)frame[1], (int)(int32_t)frame[2],
              (int)(int32_t)frame[3], (int)(int32_t)frame[4],
+             g_ui_mode == HIGHRES_UI_STRETCH ? "stretch" : "safe",
              *(uint32_t *)(uintptr_t)(screen + 4),
              *(uint32_t *)(uintptr_t)(screen + 8));
         said = 1;
@@ -211,6 +228,7 @@ typedef HRESULT (WINAPI *get_desc_t)(void *, EffectDesc *);
 typedef HRESULT (WINAPI *var_desc_t)(void *, VarDesc *);
 typedef void * (WINAPI *as_matrix_t)(void *);
 typedef HRESULT (WINAPI *set_matrix_t)(void *, float *);
+typedef HRESULT (WINAPI *get_matrix_t)(void *, float *);
 typedef HRESULT (WINAPI *set_raw_t)(void *, void *, unsigned, unsigned);
 
 static void *g_ortho[32];
@@ -240,13 +258,18 @@ static int is_ortho_var(void *self)
 static void fix_matrix(float *m, const char *how)
 {
     float before[16];
+    HighresFit fit;
     if (!m) return;
     memcpy(before, m, sizeof before);
-    if (!highres_ortho_fix(m)) return;
+    if (!highres_ortho_fix(m, (int32_t)g_render.width, (int32_t)g_render.height,
+                          g_ui_mode)) return;
+    fit = highres_ui_fit((int32_t)g_render.width, (int32_t)g_render.height);
     static int said;
     if (!said++) {
-        hlog("highres: UI ortho %.6f/%.6f -> design %dx%d (%s)",
-             before[0], before[5], HIGHRES_DESIGN_W, HIGHRES_DESIGN_H, how);
+        hlog("highres: UI ortho %.6f/%.6f -> %.6f/%.6f (%s kx=%.4f ky=%.4f %ux%u, %s)",
+             before[0], before[5], m[0], m[5],
+             g_ui_mode == HIGHRES_UI_STRETCH ? "stretch" : "safe",
+             fit.kx, fit.ky, g_render.width, g_render.height, how);
     }
 }
 
@@ -315,6 +338,24 @@ static void record_matrix(void *m)
         put_ptr(&vt[27], (void *)h_set_matrix_array);
         put_ptr(&vt[31], (void *)h_set_matrix_t_array);
         hlog("highres: ID3D10EffectMatrixVariable hooked (%p)", m);
+        /* The game may write the ortho once, right after creating the effect
+         * (or keep a cached matrix pointer): apply the policy to the current
+         * value too, so a write that raced the vtable hook is not lost. */
+        {
+            get_matrix_t getm = (get_matrix_t)vt[26];
+            float cur[16], fixed[16];
+            if (getm && SUCCEEDED(getm(m, cur))) {
+                memcpy(fixed, cur, sizeof fixed);
+                if (highres_ortho_fix(fixed, (int32_t)g_render.width,
+                                     (int32_t)g_render.height, g_ui_mode)) {
+                    hlog("highres: UI ortho inicial %.6f/%.6f -> %.6f/%.6f (%s %ux%u)",
+                         cur[0], cur[5], fixed[0], fixed[5],
+                         g_ui_mode == HIGHRES_UI_STRETCH ? "stretch" : "safe",
+                         g_render.width, g_render.height);
+                    o_set_matrix(m, fixed);
+                }
+            }
+        }
     }
 }
 
@@ -388,7 +429,8 @@ static void install_effect_hooks(HMODULE exe)
 /* ---------------------------------------------------------------- entry */
 void highres_apply(HMODULE exe)
 {
-    char text[64];
+    char text[64], ui[32];
+    HighresFit fit;
 
     g_exe = (uint8_t *)exe;
     GetPrivateProfileStringA("Video", "CustomResolution", "1360x768", text,
@@ -402,8 +444,14 @@ void highres_apply(HMODULE exe)
         hlog("highres: desligado por [Video] HighResPatches=0");
         return;
     }
+    GetPrivateProfileStringA("Video", "UIAspect", "safe", ui, sizeof ui, g_ini);
+    g_ui_mode = (!_stricmp(ui, "stretch") || !_stricmp(ui, "fill"))
+                    ? HIGHRES_UI_STRETCH : HIGHRES_UI_SAFE;
+    fit = highres_ui_fit((int32_t)g_render.width, (int32_t)g_render.height);
     g_enabled = 1;
-    hlog("highres: A6 guest patches em %ux%u", g_render.width, g_render.height);
+    hlog("highres: A6 guest patches em %ux%u (UI %s kx=%.4f ky=%.4f)",
+         g_render.width, g_render.height,
+         g_ui_mode == HIGHRES_UI_STRETCH ? "stretch" : "safe", fit.kx, fit.ky);
     install_cfg_callback();
     install_water_hook();
     install_qr_hook();

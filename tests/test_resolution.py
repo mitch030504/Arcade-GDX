@@ -51,6 +51,39 @@ class TestResolutionParse(unittest.TestCase):
         self.assertEqual(resolution.MAX_PIXELS, 7680 * 4320)
         self.assertEqual(resolution.DEFAULT, "1360x768")
 
+    def test_presets_are_valid_and_include_ultrawide(self):
+        for text in resolution.PRESETS:
+            self.assertEqual(resolution.parse_resolution(text), text, text)
+        for text in ("2560x1080", "3440x1440", "3840x1080", "5120x1440"):
+            self.assertIn(text, resolution.PRESETS)
+
+    def test_aspect_labels(self):
+        cases = {
+            (1360, 768): "16:9", (1920, 1080): "16:9", (2560, 1440): "16:9",
+            (2560, 1080): "21:9", (3440, 1440): "21:9",
+            (3840, 1080): "32:9", (5120, 1440): "32:9",
+            (1024, 768): "4:3", (1280, 1024): "5:4", (1920, 1200): "16:10",
+            (1000, 1000): "1.00:1", (0, 768): "?",
+        }
+        for (w, h), label in cases.items():
+            self.assertEqual(resolution.aspect_label(w, h), label, (w, h))
+
+    def test_fit_fractions_mirror_the_hook(self):
+        """Same numbers as highres_ui_fit() in hook/src/highres_logic.c."""
+        self.assertEqual(resolution.fit_fractions(2560, 1440), (1.0, 1.0))
+        self.assertEqual(resolution.fit_fractions(1920, 1080), (1.0, 1.0))
+        kx, ky = resolution.fit_fractions(3440, 1440)
+        self.assertAlmostEqual(kx, 288 / 387); self.assertEqual(ky, 1.0)
+        kx, ky = resolution.fit_fractions(2560, 1080)
+        self.assertAlmostEqual(kx, 0.75); self.assertEqual(ky, 1.0)
+        kx, ky = resolution.fit_fractions(3840, 1080)
+        self.assertAlmostEqual(kx, 0.5); self.assertEqual(ky, 1.0)
+        kx, ky = resolution.fit_fractions(5120, 1440)
+        self.assertAlmostEqual(kx, 0.5); self.assertEqual(ky, 1.0)
+        kx, ky = resolution.fit_fractions(1024, 768)
+        self.assertEqual(kx, 1.0); self.assertAlmostEqual(ky, 0.75)
+        self.assertEqual(resolution.fit_fractions(0, 1440), (1.0, 1.0))
+
 
 class TestShippedVideoDefaults(unittest.TestCase):
     def test_ini_ships_highres_guest_patches_on(self):
@@ -61,6 +94,7 @@ class TestShippedVideoDefaults(unittest.TestCase):
         cp.read(os.path.join(root, "hook", "mkdxhook.ini"), encoding="utf-8")
         self.assertEqual(cp.getint("Video", "HighResPatches"), 1)
         self.assertEqual(cp.get("Video", "CustomResolution"), "1360x768")
+        self.assertEqual(cp.get("Video", "UIAspect"), "safe")
 
 
 class TestPlayResolution(unittest.TestCase):
