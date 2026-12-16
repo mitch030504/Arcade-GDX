@@ -405,11 +405,12 @@ def play(lang=None, extra=()):
     made = []
     try:
         # In a seat network namespace the guest cannot reach the host's
-        # loopback: the seat helper serves the Banapass API inside the
-        # namespace (see OnlineSession.spawn / world.seat_child_main).
+        # loopback: the seat helper serves the Banapass API and the camera
+        # feeder inside the namespace (see OnlineSession.spawn /
+        # world.seat_child_main).
         seat_netns = online is not None and bool(getattr(wcfg, "netns", False))
         srv = None if seat_netns else server.start(server_port())
-        cam = camera.start() if not paths.WINDOWS else None
+        cam = camera.start() if not (paths.WINDOWS or seat_netns) else None
         if paths.WINDOWS:
             made, drive_env = windows_drives()
             cmd, env = [os.path.join(paths.GAME, paths.GAME_EXE)], paths.child_env(drive_env)

@@ -19,6 +19,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+from agdx import camera  # noqa: E402
 from agdx import testmode as tm  # noqa: E402
 from agdx import world  # noqa: E402
 from agdx.world_gn import (  # noqa: E402
@@ -1188,6 +1189,96 @@ class NetnsMeshTests(unittest.TestCase):
                     with open(out, encoding="utf-8") as fh:
                         reply = json.load(fh)
                     self.assertEqual(reply[0], 0)
+            finally:
+                for session, *_ in sessions:
+                    session.close()
+                svc.stop()
+
+    @unittest.skipUnless(_netns_available(),
+                         "rootless unshare -Urn + /dev/net/tun unavailable")
+    def test_seat_camera_feeder_is_reachable_on_guest_loopback(self):
+        """The camera feeder must run inside the seat netns, not the host's.
+
+        The loader connects to 127.0.0.1:<[Camera] Port>; inside a seat
+        namespace that loopback is the namespace's own, so the host feeder
+        (started by play.py) is invisible and the stream never connects
+        unless the seat helper serves the port there.  A fake ffmpeg emits one
+        YUY2 frame so the guest reads a real frame over the in-namespace TCP
+        feeder.
+        """
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        with tempfile.TemporaryDirectory() as d:
+            sessions = []
+            ports = []
+            fakebin = os.path.join(d, "bin")
+            os.makedirs(fakebin)
+            ffmpeg = os.path.join(fakebin, "ffmpeg")
+            with open(ffmpeg, "w", encoding="utf-8") as fh:
+                fh.write("#!/usr/bin/env python3\n"
+                         "import sys\n"
+                         f"sys.stdout.buffer.write(b'\\x80' * {camera.FRAME})\n")
+            os.chmod(ffmpeg, 0o755)
+            try:
+                for i in range(2):
+                    root = os.path.join(d, f"seat{i}")
+                    game, saves_f, saves_g, ini = _session_tree(root)
+                    port = _free_port()
+                    ports.append(port)
+                    with open(ini, "a", encoding="utf-8") as fh:
+                        fh.write(f"[General]\nCamera = 1\n[Camera]\n"
+                                 f"Device = /dev/null\nPort = {port}\n")
+                    cfg = world.WorldConfig(
+                        enabled=True, service="0", host="127.0.0.1",
+                        control_port=ep["control_port"],
+                        relay_port=ep["relay_port"], peer_seed=f"cam-{i}",
+                        capacity=2, display_name=f"V{i}", queue_timeout=5,
+                        heartbeat_seconds=0.2, netns=True)
+                    sessions.append((world.OnlineSession(
+                        cfg, game_dir=game, saves_f=saves_f, saves_g=saves_g,
+                        ini_path=ini), root, game))
+
+                def enter(i):
+                    sessions[i][0].enter()
+
+                threads = [threading.Thread(target=enter, args=(i,))
+                           for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=8)
+
+                procs = []
+                seat_env = paths_env()
+                seat_env["ARCADEGDX_DATA"] = d
+                seat_env["PATH"] = (fakebin + os.pathsep
+                                    + seat_env.get("PATH", ""))
+                for i, (session, root, game) in enumerate(sessions):
+                    out = os.path.join(root, "frame.bin")
+                    script = (
+                        "import socket,sys\n"
+                        f"s=socket.create_connection(('127.0.0.1',{ports[i]}),"
+                        "timeout=10)\n"
+                        "data=b''\n"
+                        f"need={camera.FRAME}\n"
+                        "while len(data)<need:\n"
+                        "    chunk=s.recv(need-len(data))\n"
+                        "    if not chunk:\n"
+                        "        break\n"
+                        "    data+=chunk\n"
+                        "open(sys.argv[1],'wb').write(data)\n")
+                    procs.append((session.spawn(
+                        [sys.executable, "-c", script, out],
+                        seat_env, game), out))
+                for proc, out in procs:
+                    self.assertEqual(proc.wait(timeout=20), 0)
+                    with open(out, "rb") as fh:
+                        frame = fh.read()
+                    self.assertEqual(len(frame), camera.FRAME)
+                    self.assertEqual(set(frame), {0x80})
             finally:
                 for session, *_ in sessions:
                     session.close()

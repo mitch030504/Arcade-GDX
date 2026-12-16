@@ -1478,6 +1478,11 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--banapass-port", type=int, default=0,
                     help="serve the seat's Banapass HTTP API on this "
                          "namespace's loopback (0 = off)")
+    ap.add_argument("--camera-port", type=int, default=0,
+                    help="serve the camera feeder on this namespace's "
+                         "loopback (0 = off)")
+    ap.add_argument("--camera-device", default="/dev/video0",
+                    help="capture device for the in-namespace camera feeder")
     ap.add_argument("guest", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
     guest = list(args.guest)
@@ -1489,6 +1494,7 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
     comm = socket.socket(fileno=args.fd)
     tap_fd = -1
     srv = None
+    cam = None
     try:
         slot = int(args.slot)
         ip = seat_ip(slot)
@@ -1501,6 +1507,12 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
             # guest starts, so the loader's WinHTTP calls reach it.
             from . import server as banapass
             srv = banapass.start(args.banapass_port)
+        if args.camera_port > 0:
+            # Same problem for the camera: the launcher's feeder listens on
+            # the host's loopback, which this namespace cannot see.  Serve the
+            # seat's [Camera] Port here before the guest starts.
+            from . import camera
+            cam = camera.start_server(args.camera_device, args.camera_port)
         _run_ip("link", "set", tap_name, "address", seat_mac(slot))
         _run_ip("addr", "add", f"{ip}/24", "broadcast", GN_BROADCAST,
                 "dev", tap_name)
@@ -1538,6 +1550,11 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
         print(f"world seat helper: {exc}", file=sys.stderr)
         return 1
     finally:
+        if cam is not None:
+            try:
+                cam.close()
+            except Exception:
+                pass
         if srv is not None:
             try:
                 srv.shutdown()
@@ -1558,7 +1575,8 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
 
 def start_seat_process(cmd: list[str], env: dict[str, str], cwd: str,
                        slot: int, tap_name: str = "eth0",
-                       banapass_port: int = 0,
+                       banapass_port: int = 0, camera_port: int = 0,
+                       camera_device: str = "",
                        timeout: float = 10.0) -> SeatProcess:
     """Start the seat helper under a rootless user+net namespace."""
     if paths.WINDOWS:
@@ -1573,7 +1591,13 @@ def start_seat_process(cmd: list[str], env: dict[str, str], cwd: str,
     parent_sock, child_sock = socket.socketpair(socket.AF_UNIX,
                                                 socket.SOCK_STREAM)
     flags = "-n" if os.geteuid() == 0 else "-Urn"
-    extra = ["--banapass-port", str(int(banapass_port))] if banapass_port else []
+    extra = []
+    if banapass_port:
+        extra += ["--banapass-port", str(int(banapass_port))]
+    if camera_port:
+        extra += ["--camera-port", str(int(camera_port))]
+        if camera_device:
+            extra += ["--camera-device", str(camera_device)]
     helper = [unshare, flags, "--"] + paths.self_cmd(
         "_world_seat", "--slot", str(int(slot)), "--fd", str(child_sock.fileno()),
         "--tap-name", tap_name, *extra, "--") + list(cmd)
@@ -1726,12 +1750,19 @@ class OnlineSession:
         return (host, int(relay["port"]), int(str(relay["room_id"]), 16),
                 bytes.fromhex(str(relay["key"])))
 
+    def _seat_ini(self) -> str:
+        return (self.prepare_info.get("ini")
+                or self._paths.get("ini_path") or paths.INI)
+
     def _seat_banapass_port(self) -> int:
         """The card-server port the guest dials, served inside the seat netns."""
         from . import server as banapass
-        ini = (self.prepare_info.get("ini")
-               or self._paths.get("ini_path") or paths.INI)
-        return banapass.seat_port(ini)
+        return banapass.seat_port(self._seat_ini())
+
+    def _seat_camera(self) -> tuple[str, int]:
+        """(device, port) of the feeder the guest dials inside the seat netns."""
+        from . import camera
+        return camera.seat_config(self._seat_ini()) or ("", 0)
 
     def spawn(self, cmd: list[str], env: dict[str, str], cwd: str) -> Any:
         """Launch the guest (TAP+relay bridge in netns mode) and heartbeats."""
@@ -1743,9 +1774,12 @@ class OnlineSession:
         if not self.config.netns:
             self._start_heartbeat()
             return subprocess.Popen(cmd, cwd=cwd, env=full_env)
+        cam_device, cam_port = self._seat_camera()
         seat = start_seat_process(cmd, full_env, cwd, self.agent.slot,
                                   tap_name=self.config.tap_name,
-                                  banapass_port=self._seat_banapass_port())
+                                  banapass_port=self._seat_banapass_port(),
+                                  camera_port=cam_port,
+                                  camera_device=cam_device)
         # Transfer TAP ownership to the bridge so close() cannot double-close.
         tap_fd = seat.tap_fd
         seat.tap_fd = -1

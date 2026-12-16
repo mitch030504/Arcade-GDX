@@ -32,10 +32,10 @@ def _log(msg):
         pass
 
 
-def _ini():
+def _ini(ini_path=""):
     c = configparser.ConfigParser(interpolation=None, strict=False)
     try:
-        c.read(paths.INI, encoding="utf-8")
+        c.read(ini_path or paths.INI, encoding="utf-8")
     except configparser.Error:
         pass
     return c
@@ -52,10 +52,7 @@ class CameraServer:
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self):
-        self.thread.start()
-        return self
-
-    def _run(self):
+        """Bind now (so callers can rely on the port) and accept in a thread."""
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -65,8 +62,13 @@ class CameraServer:
         except OSError as e:
             _log(f"nao consegui abrir 127.0.0.1:{self.port}: {e}")
             s.close()
-            return
+            return None
         self.sock = s
+        self.thread.start()
+        return self
+
+    def _run(self):
+        s = self.sock
         while not self.stop:
             try:
                 conn, _ = s.accept()
@@ -141,22 +143,46 @@ class CameraServer:
                 pass
 
 
-def start():
-    """Start the feeder on Linux/Wine when enabled, else return None."""
-    if paths.WINDOWS:
-        return None
-    c = _ini()
+def seat_config(ini_path=""):
+    """(device, port) a seat must serve inside its network namespace, or None.
+
+    ``[General] Camera = 1`` enables the feeder; ``[Camera] Device``/``Port``
+    select the capture device and the TCP port the loader dials (defaults
+    ``/dev/video0`` / 9202).  Returns None when the camera is off or the INI is
+    unreadable.  In netns mode the launcher's host-loopback feeder is
+    unreachable, so the seat helper starts this one inside the namespace.
+    """
+    c = _ini(ini_path)
     try:
         if c.getint("General", "Camera", fallback=0) != 1:
             return None
     except ValueError:
-        return None
-    if not shutil.which("ffmpeg"):
-        _log("ffmpeg ausente; usando o cartao de teste")
         return None
     device = c.get("Camera", "Device", fallback="/dev/video0")
     try:
         port = c.getint("Camera", "Port", fallback=9202)
     except ValueError:
         port = 9202
+    if not 1 <= port <= 65535:
+        return None
+    return device, port
+
+
+def start_server(device, port):
+    """Start the feeder on this loopback; None when it cannot run."""
+    if paths.WINDOWS:
+        return None
+    if not shutil.which("ffmpeg"):
+        _log("ffmpeg ausente; usando o cartao de teste")
+        return None
     return CameraServer(device, port).start()
+
+
+def start():
+    """Start the feeder on Linux/Wine when enabled, else return None."""
+    if paths.WINDOWS:
+        return None
+    conf = seat_config()
+    if conf is None:
+        return None
+    return start_server(*conf)
