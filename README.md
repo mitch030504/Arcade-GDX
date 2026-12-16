@@ -623,6 +623,12 @@ microphone/speaker devices are only proven by a real operator session —
 the automated tests use a synthetic tone, never a microphone; Windows
 online is still experimental (the seat networking path is Linux-first).
 
+## Wheel setup
+
+Wheel/pedal bindings, rest polarity and the Thrustmaster T150 axis order are in
+[docs/wheel-t150.md](docs/wheel-t150.md) (the shipped `Gas`/`Brake` axes are
+swapped for the T150 under Wine/SDL).
+
 ## Public online server
 
 To play over the internet, host the authority/relay once and point every
