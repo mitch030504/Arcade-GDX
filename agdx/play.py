@@ -22,6 +22,27 @@ def option(key, default):
         return default
 
 
+def _card_sync(action):
+    """Opt-in account card sync around a session; never blocks or fails play.
+
+    ``pull`` runs before the game starts (so the seat also sees the restored
+    OnlineName), ``push`` after it exits.  Both are no-ops unless
+    ``[Account] CardSync = 1`` and a service URL plus a stored token exist
+    (agdx/identity.py)."""
+    try:
+        from . import identity
+        result = (identity.auto_sync_pull() if action == "pull"
+                  else identity.auto_sync_push())
+        if result.get("pulled") or result.get("pushed"):
+            print(f"[account] card {result.get('access_code', '')} {action} "
+                  f"revision {result.get('revision')}", flush=True)
+        elif result.get("enabled") and result.get("reason"):
+            print(f"[account] card sync {action} skipped: {result['reason']}",
+                  flush=True)
+    except Exception as exc:  # noqa: BLE001 - sync is auxiliary
+        print(f"[account] card sync {action} skipped: {exc}", flush=True)
+
+
 def server_port():
     c = configparser.ConfigParser(interpolation=None, strict=False)
     try:
@@ -340,6 +361,9 @@ def play(lang=None, extra=()):
         profiles.ensure(paths.PROFILE)            # settings seeded from the default profile
     prepare.install_loader()
     clear_boot_limit()
+    # Opt-in account card download before the session reads the card (also
+    # before WorldName resolves the card's OnlineName).  Off by default.
+    _card_sync("pull")
     # A previous crash/kill while a popup was open could leave the FFB stop
     # handshake behind; clear it before starting a new game.
     for name in ("mkdx_ffb.stop", "mkdx_ffb.stopped"):
@@ -403,6 +427,7 @@ def play(lang=None, extra=()):
     srv = None
     cam = None
     made = []
+    session_started = False
     try:
         # In a seat network namespace the guest cannot reach the host's
         # loopback: the seat helper serves the Banapass API and the camera
@@ -424,6 +449,7 @@ def play(lang=None, extra=()):
             p = online.spawn(cmd, env, paths.GAME)
         else:
             p = subprocess.Popen(cmd, cwd=paths.GAME, env=env)
+        session_started = True
         p.wait()
         if online is not None:
             snap = online.snapshot()
@@ -459,3 +485,6 @@ def play(lang=None, extra=()):
             srv.shutdown()
         for letter in made:
             subprocess.run(["subst", f"{letter}:", "/D"], creationflags=plat.NO_WINDOW)
+        if session_started:
+            # The card server is stopped: upload the final card if opted in.
+            _card_sync("push")

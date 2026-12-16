@@ -56,12 +56,20 @@ Optional account service
 ------------------------
 With ``[Account] ServiceUrl`` in ``mkdxhook.ini`` (or ``--service``) set by
 the user, the ``login``/``create``/``remote-show``/``remote-card`` commands
-talk to an independent ``/mkdx/v1`` identity service (the main project's
-``services/mkdx_auth`` implements that contract). The bearer token is stored
-in ``<data>/identity.token.json`` (mode 0600) and **never** in a card file, so
-an exported card carries no credential. The main service's MKBP card-image
-endpoint is not used: fork cards are JSON documents, not MKBP images, and
-storing them server-side is not claimed.
+talk to an independent ``/mkdx/v1`` identity service.  The fork ships its own
+small service (``agdx/account_service.py``, ``run.py identity serve``); the
+main project's ``services/mkdx_auth`` answers the same identity contract but
+its card-save route stores MKBP images, not fork JSON cards.  The bearer
+token is stored in ``<data>/identity.token.json`` (mode 0600) and **never** in
+a card file, so an exported card carries no credential.
+
+Fork-card cloud save (opt-in, off by default): with ``[Account] CardSync = 1``
+and a service URL, the active card is downloaded before a game session and
+uploaded after it.  ``identity sync-pull|sync-push|sync-status`` do the same by
+hand.  The service stores the whole card JSON document per account with a
+monotonic revision, a whole-document hash and the saved-progress hash; the
+previous revisions stay as server-side backups.  Nothing is uploaded unless
+the user opts in, and a sync failure never blocks play.
 
 CLI (``run.py identity ...``, prints JSON)::
 
@@ -75,6 +83,10 @@ CLI (``run.py identity ...``, prints JSON)::
     identity create        --service URL --name NAME [--pin PIN] [--access CODE]
     identity remote-show   [--access CODE] [--apply]
     identity remote-card   --service URL --chip HEX [--access-code DIGITS]
+    identity serve         [--bind HOST] [--port PORT]
+    identity sync-pull     [--access CODE] [--service URL] [--force]
+    identity sync-push     --access CODE [--service URL] [--expected-revision N]
+    identity sync-status   [--access CODE]
 
 Exit codes: 0 ok, 3 remote service error, 4 local/validation error.
 """
@@ -87,6 +99,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import tempfile
 import time
@@ -101,6 +114,8 @@ from . import paths
 SCHEMA = "arcadegdx-identity/1"
 PLATE_FAMILY = "independent-rank-plate"
 MAX_ONLINE_NAME = 32
+CARD_SAVE_FORMAT = "arcadegdx-card/1"
+SYNC_SCHEMA = "arcadegdx-card-sync/1"
 
 # Our own ladder, shared with the main project for consistency. Thresholds
 # are rank points; labels/accents are this project's design.
@@ -748,7 +763,61 @@ def load_token_store(store_path: str | Path) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# opt-in remote identity client (/mkdx/v1 contract of services/mkdx_auth)
+# opt-in fork-card cloud save state (never holds a token)
+# ---------------------------------------------------------------------------
+
+def card_sync_enabled(ini_path: Optional[str | Path] = None) -> bool:
+    """``[Account] CardSync`` opt-in; off unless explicitly enabled."""
+    value = read_ini_value(ini_path or paths.INI, "Account", "CardSync", "0")
+    return value.strip().lower() in ("1", "true", "yes", "on", "y")
+
+
+def sync_state_path(data_dir: Optional[str | Path] = None) -> Path:
+    return Path(data_dir) / "card-sync.json" if data_dir is not None \
+        else Path(paths.DATA) / "card-sync.json"
+
+
+def load_sync_state(path: str | Path) -> dict[str, Any]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def save_sync_state(path: str | Path, document: dict[str, Any]) -> None:
+    _atomic_write_bytes(
+        Path(path),
+        (json.dumps(document, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+
+
+def card_document_sha256(card: dict[str, Any]) -> str:
+    """SHA-256 of the whole card document (the loader's ``_file`` excluded)."""
+    document = {k: v for k, v in card.items() if k != "_file"}
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"),
+                           ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _backup_card_file(cards_dir: str | Path, card: dict[str, Any],
+                      now: Optional[int] = None) -> str:
+    """Copy the current card file under ``cards/backup/cardsync-<time>/``."""
+    source = card_path(cards_dir, str(card["access_code"]))
+    stamp = time.strftime("%Y%m%d-%H%M%S",
+                          time.localtime(_now() if now is None else int(now)))
+    target_dir = Path(cards_dir) / "backup" / ("cardsync-" + stamp)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / source.name
+    if target.exists():
+        target = target_dir / (source.stem + "-" + secrets.token_hex(2) + ".json")
+    shutil.copy2(source, target)
+    return str(target)
+
+
+# ---------------------------------------------------------------------------
+# opt-in remote identity client (/mkdx/v1 contract of services/mkdx_auth
+# and the fork's agdx/account_service.py)
 # ---------------------------------------------------------------------------
 
 class RemoteClient:
@@ -836,6 +905,273 @@ class RemoteClient:
         path = "/mkdx/v1/accounts/%s/cards" % urllib.parse.quote(str(account_id))
         return self.request("POST", path,
                             {"card_uid": chip_id, "access_code": access_code})
+
+    def card_save(self, account_id: str) -> Any:
+        """Download the account's saved fork-card document (revision + card)."""
+        path = "/mkdx/v1/accounts/%s/card-save" % urllib.parse.quote(
+            str(account_id))
+        return self.request("GET", path)
+
+    def upload_card_save(self, account_id: str, card: dict[str, Any],
+                         expected_revision: int,
+                         card_format: str = CARD_SAVE_FORMAT) -> Any:
+        """Upload one fork card with optimistic revision concurrency.
+
+        A changed card with a stale ``expected_revision`` is answered with
+        ``409 card_save_conflict``; replaying the stored card is idempotent.
+        """
+        path = "/mkdx/v1/accounts/%s/card-save" % urllib.parse.quote(
+            str(account_id))
+        return self.request("POST", path, {
+            "card": {k: v for k, v in card.items() if k != "_file"},
+            "format": card_format,
+            "expected_revision": int(expected_revision),
+        })
+
+
+# ---------------------------------------------------------------------------
+# opt-in fork-card cloud save (client side)
+# ---------------------------------------------------------------------------
+
+def _sync_service_account(client: RemoteClient, store_path: Path,
+                          account_id: str = "") -> str:
+    doc = load_token_store(store_path)
+    account = str(account_id or doc.get("account_id") or "")
+    if not account:
+        remote = client.identity()
+        account = str((remote or {}).get("account_id") or "") \
+            if isinstance(remote, dict) else ""
+    if not account:
+        raise RemoteError(0, {"error": "the service returned no account id"})
+    return account
+
+
+def _sync_entry(state: dict[str, Any], access: str, account_id: str,
+                service: str) -> dict[str, Any]:
+    cards = state.get("cards")
+    entry = cards.get(str(access)) if isinstance(cards, dict) else None
+    if not isinstance(entry, dict):
+        return {}
+    if str(entry.get("account_id") or "") != str(account_id):
+        return {}
+    if str(entry.get("service") or "").rstrip("/") != str(service).rstrip("/"):
+        return {}
+    return entry
+
+
+def _sync_record(state: dict[str, Any], access: str,
+                 **fields: Any) -> None:
+    state["schema"] = SYNC_SCHEMA
+    cards = state.get("cards")
+    if not isinstance(cards, dict):
+        cards = {}
+        state["cards"] = cards
+    entry = cards.get(str(access))
+    if not isinstance(entry, dict):
+        entry = {}
+    entry.update(fields)
+    cards[str(access)] = entry
+
+
+def sync_push(cards_dir: str | Path, access_code: str, service: str,
+              token: str, *, expected_revision: Optional[int] = None,
+              data_dir: Optional[str | Path] = None,
+              store_path: Optional[str | Path] = None,
+              account_id: str = "",
+              now: Optional[int] = None) -> dict[str, Any]:
+    """Upload the active fork card to the account service.
+
+    The card's own save revision/hash are stamped first (one bump for a
+    changed guest payload), then the whole card JSON goes up with the last
+    service revision this machine saw.  A stale revision is a service
+    conflict, not an overwrite.
+    """
+    access = str(access_code or "").strip()
+    if not access:
+        raise IdentityError("no card selected (pass --access CODE or --active)")
+    card = load_card(cards_dir, access)
+    if card is None:
+        raise IdentityError(f"card {access} not found in {cards_dir}")
+    client = RemoteClient(service, token=token)
+    store = Path(store_path) if store_path is not None \
+        else token_store_path(data_dir)
+    account = _sync_service_account(client, store, account_id)
+    state_path = sync_state_path(data_dir)
+    state = load_sync_state(state_path)
+    entry = _sync_entry(state, access, account, client.service)
+    ts = _now() if now is None else int(now)
+    stored = ensure_identity(card, now=ts)
+    stored["account_id"] = account
+    stamp_save(card, now=ts)
+    write_card(cards_dir, card)
+    expected = int(expected_revision) if expected_revision is not None \
+        else int(entry.get("revision", 0) or 0)
+    reply = client.upload_card_save(account, card, expected)
+    if not isinstance(reply, dict):
+        raise RemoteError(0, {"error": "the service returned no card-save reply"})
+    save_hash = card_save_sha256(card)
+    returned_save = str(reply.get("save_sha256") or "")
+    if returned_save and returned_save != save_hash:
+        raise RemoteError(0, {"error":
+                              "the service stored a different save hash"})
+    card_hash = str(reply.get("card_sha256") or card_document_sha256(card))
+    revision = int(reply.get("revision", 0) or 0)
+    _sync_record(state, access, account_id=account, service=client.service,
+                 revision=revision, card_sha256=card_hash,
+                 save_sha256=returned_save or save_hash, synced_at=ts)
+    save_sync_state(state_path, state)
+    return {
+        "pushed": True,
+        "idempotent": bool(reply.get("idempotent")),
+        "account_id": account,
+        "service": client.service,
+        "access_code": access,
+        "revision": revision,
+        "expected_revision": expected,
+        "card_sha256": card_hash,
+        "save_sha256": returned_save or save_hash,
+        "synthetic": True,
+        "compatibility": "none",
+    }
+
+
+def sync_pull(cards_dir: str | Path, service: str, token: str, *,
+              access_code: str = "", force: bool = False,
+              data_dir: Optional[str | Path] = None,
+              store_path: Optional[str | Path] = None,
+              account_id: str = "",
+              now: Optional[int] = None) -> dict[str, Any]:
+    """Download the account's fork card, refusing to discard unsynced work.
+
+    A local card that changed since the last sync (or that was never synced)
+    is preserved unless ``force`` is set; a replaced file is backed up under
+    ``cards/backup/cardsync-<time>/`` first.
+    """
+    client = RemoteClient(service, token=token)
+    store = Path(store_path) if store_path is not None \
+        else token_store_path(data_dir)
+    account = _sync_service_account(client, store, account_id)
+    try:
+        remote = client.card_save(account)
+    except RemoteError as exc:
+        if exc.status == 404:
+            return {"pulled": False, "enabled": True,
+                    "reason": "no card saved on the service",
+                    "account_id": account, "service": client.service}
+        raise
+    card = remote.get("card") if isinstance(remote, dict) else None
+    if not isinstance(card, dict) or not card.get("access_code"):
+        raise RemoteError(0, {"error": "the service returned no card document"})
+    card = {k: v for k, v in card.items() if k != "_file"}
+    if str(remote.get("card_sha256") or "") \
+            and str(remote["card_sha256"]) != card_document_sha256(card):
+        raise RemoteError(0, {"error":
+                              "the service card does not match its card_sha256"})
+    remote_save = card_save_sha256(card)
+    if str(remote.get("save_sha256") or "") \
+            and str(remote["save_sha256"]) != remote_save:
+        raise RemoteError(0, {"error":
+                              "the service card does not match its save_sha256"})
+    remote_access = str(card["access_code"])
+    if access_code and str(access_code) != remote_access:
+        raise IdentityError("the service has card %s, not %s"
+                            % (remote_access, access_code))
+    local = load_card(cards_dir, remote_access)
+    state_path = sync_state_path(data_dir)
+    state = load_sync_state(state_path)
+    entry = _sync_entry(state, remote_access, account, client.service)
+    ts = _now() if now is None else int(now)
+    revision = int(remote.get("revision", 0) or 0)
+    backup = ""
+    if local is not None:
+        local_chip = str(local.get("chip_id", "")).upper()
+        remote_chip = str(card.get("chip_id", "")).upper()
+        if local_chip != remote_chip and not force:
+            raise IdentityError(
+                "local card %s belongs to %s, not %s; pass --force to replace "
+                "it" % (remote_access, local_chip, remote_chip))
+        if card_save_sha256(local) == remote_save:
+            _sync_record(state, remote_access, account_id=account,
+                         service=client.service, revision=revision,
+                         card_sha256=card_document_sha256(card),
+                         save_sha256=remote_save, synced_at=ts)
+            save_sync_state(state_path, state)
+            return {"pulled": False, "enabled": True,
+                    "reason": "already up to date",
+                    "account_id": account, "service": client.service,
+                    "access_code": remote_access, "revision": revision}
+        if str(entry.get("card_sha256") or "") != card_document_sha256(local) \
+                and not force:
+            raise IdentityError(
+                "local card %s has changes that were not synced; pass "
+                "--force to replace it with the service revision %d"
+                % (remote_access, revision))
+        backup = _backup_card_file(cards_dir, local, now=ts)
+    write_card(cards_dir, card)
+    _sync_record(state, remote_access, account_id=account,
+                 service=client.service, revision=revision,
+                 card_sha256=card_document_sha256(card),
+                 save_sha256=remote_save, synced_at=ts)
+    save_sync_state(state_path, state)
+    return {"pulled": True, "enabled": True, "account_id": account,
+            "service": client.service, "access_code": remote_access,
+            "revision": revision, "backup": backup,
+            "card_sha256": card_document_sha256(card),
+            "save_sha256": remote_save,
+            "synthetic": True, "compatibility": "none"}
+
+
+def _auto_sync_service(ini_path: Optional[str | Path],
+                       data_dir: Optional[str | Path]) -> tuple[Any, str, str, Path]:
+    ini = Path(ini_path) if ini_path is not None else Path(paths.INI)
+    store = token_store_path(data_dir)
+    if not card_sync_enabled(ini):
+        return ini, "", "", store
+    service = read_service_url(ini)
+    doc = load_token_store(store)
+    token = str(doc.get("token") or "")
+    if service and token \
+            and str(doc.get("service") or "").rstrip("/") != service.rstrip("/"):
+        token = ""
+    return ini, service, token, store
+
+
+def auto_sync_pull(ini_path: Optional[str | Path] = None,
+                   cards_dir: Optional[str | Path] = None,
+                   data_dir: Optional[str | Path] = None) -> dict[str, Any]:
+    """Session-start download when ``[Account] CardSync`` is opted in.
+
+    No network happens without the opt-in, a ServiceUrl and a stored token.
+    """
+    ini, service, token, _store = _auto_sync_service(ini_path, data_dir)
+    if not card_sync_enabled(ini):
+        return {"enabled": False}
+    if not service:
+        return {"enabled": False, "reason": "no account service configured"}
+    if not token:
+        return {"enabled": True,
+                "reason": "no stored identity token for this service"}
+    return sync_pull(cards_dir or paths.CARDS, service, token,
+                     data_dir=data_dir)
+
+
+def auto_sync_push(ini_path: Optional[str | Path] = None,
+                   cards_dir: Optional[str | Path] = None,
+                   data_dir: Optional[str | Path] = None) -> dict[str, Any]:
+    """Session-end upload when ``[Account] CardSync`` is opted in."""
+    ini, service, token, _store = _auto_sync_service(ini_path, data_dir)
+    if not card_sync_enabled(ini):
+        return {"enabled": False}
+    if not service:
+        return {"enabled": False, "reason": "no account service configured"}
+    access = active_access_code(ini)
+    if not access:
+        return {"enabled": True, "reason": "no active card"}
+    if not token:
+        return {"enabled": True,
+                "reason": "no stored identity token for this service"}
+    return sync_push(cards_dir or paths.CARDS, access, service, token,
+                     data_dir=data_dir)
 
 
 # ---------------------------------------------------------------------------
@@ -960,6 +1296,38 @@ def build_parser() -> argparse.ArgumentParser:
     remote_card.add_argument("--access-code", default="")
     remote_card.set_defaults(handler=_cmd_remote_card)
 
+    serve_sp = sub.add_parser(
+        "serve", help="run the fork's own /mkdx/v1 account + card-save service")
+    serve_sp.add_argument("--bind", default="127.0.0.1")
+    serve_sp.add_argument("--port", type=int, default=8080)
+    serve_sp.set_defaults(handler=_cmd_serve)
+
+    def sync_args(sp: argparse.ArgumentParser, need_card: bool) -> None:
+        if need_card:
+            card_args(sp)
+        else:
+            sp.add_argument("--access", default="")
+        sp.add_argument("--service", default="")
+        sp.add_argument("--token", default="")
+        sp.add_argument("--account", default="")
+        sp.add_argument("--pin", default="")
+
+    sync_push_sp = sub.add_parser(
+        "sync-push", help="upload the active card to the opt-in account service")
+    sync_args(sync_push_sp, need_card=True)
+    sync_push_sp.add_argument("--expected-revision", type=int, default=None)
+    sync_push_sp.set_defaults(handler=_cmd_sync_push)
+    sync_pull_sp = sub.add_parser(
+        "sync-pull", help="download the account's card from the service")
+    sync_args(sync_pull_sp, need_card=False)
+    sync_pull_sp.add_argument("--force", action="store_true")
+    sync_pull_sp.set_defaults(handler=_cmd_sync_pull)
+    sync_status_sp = sub.add_parser(
+        "sync-status", help="local card-sync config and revision state")
+    sync_status_sp.add_argument("--access", default="")
+    sync_status_sp.add_argument("--service", default="")
+    sync_status_sp.set_defaults(handler=_cmd_sync_status)
+
     show.set_defaults(handler=_cmd_show)
     save.set_defaults(handler=_cmd_card_save)
     return parser
@@ -1072,6 +1440,80 @@ def _cmd_remote_show(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
 def _cmd_remote_card(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     service = _service_for(args, ini_path)
     _print(RemoteClient(service).card_identity(args.chip, args.access_code))
+    return 0
+
+
+def _cmd_serve(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    from . import account_service
+    return account_service.serve(bind=args.bind, port=args.port,
+                                 data_dir=cards_dir.parent)
+
+
+def _sync_token(args: argparse.Namespace, ini_path: Path, store: Path,
+                service: str) -> str:
+    """Explicit token, the stored token for this service, or a fresh login."""
+    token = str(getattr(args, "token", "") or "")
+    if token:
+        return token
+    stored = load_token_store(store)
+    current = str(stored.get("token") or "")
+    if current and str(stored.get("service") or "").rstrip("/") \
+            == service.rstrip("/"):
+        return current
+    account = str(getattr(args, "account", "") or "")
+    if not account:
+        raise IdentityError(
+            "no stored identity token; run identity login or pass "
+            "--token/--account")
+    reply = RemoteClient(service).login(account, getattr(args, "pin", ""))
+    if not isinstance(reply, dict) or not reply.get("token"):
+        raise RemoteError(0, {"error": "login reply has no token"})
+    ident = reply.get("identity") or {}
+    save_token_store(store, service=service,
+                     account_id=str(ident.get("account_id") or ""),
+                     token=str(reply["token"]),
+                     expires_at=_int(reply.get("expires_at"), 0))
+    return str(reply["token"])
+
+
+def _cmd_sync_push(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    access = str(args.access or (active_access_code(ini_path)
+                                 if args.active else ""))
+    token = _sync_token(args, ini_path, store, service)
+    _print(sync_push(cards_dir, access, service, token,
+                     expected_revision=args.expected_revision,
+                     store_path=store))
+    return 0
+
+
+def _cmd_sync_pull(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    token = _sync_token(args, ini_path, store, service)
+    _print(sync_pull(cards_dir, service, token,
+                     access_code=str(args.access or ""),
+                     force=bool(args.force), store_path=store))
+    return 0
+
+
+def _cmd_sync_status(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    access = str(args.access or active_access_code(ini_path))
+    card = load_card(cards_dir, access) if access else None
+    state = load_sync_state(sync_state_path())
+    cards = state.get("cards") if isinstance(state.get("cards"), dict) else {}
+    entry = cards.get(access) if access else None
+    _print({
+        "enabled": card_sync_enabled(ini_path),
+        "service": service,
+        "access_code": access,
+        "token_stored": bool(load_token_store(store).get("token")),
+        "local_card_save": resolve(card)["card_save"] if card else None,
+        "last_sync": entry if isinstance(entry, dict) else None,
+        "state_file": str(sync_state_path()),
+        "synthetic": True,
+        "compatibility": "none",
+    })
     return 0
 
 

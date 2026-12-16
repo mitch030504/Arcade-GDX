@@ -76,6 +76,16 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   independent `/mkdx/v1` identity service you run yourself; the token is stored separately
   (`<data>/identity.token.json`, 0600), never in a card. Not TeknoParrot accounts/Card Saving
   Online and no TP interop. Host tests: `tests/test_identity.py`.
+- **Account-backed card saving across machines (server path)**: the fork now ships its own small
+  `/mkdx/v1` account service (`run.py identity serve`, SQLite) with a fork-card save endpoint: the
+  whole card JSON is stored per account with a monotonic revision, document SHA-256 and
+  saved-progress SHA-256, written in one transaction with bounded previous-revision backups.
+  Upload/download is opt-in (`[Account] CardSync = 1`, default `0`) around a game session
+  (`identity sync-push|sync-pull|sync-status` do it by hand); a stale revision is a `409`
+  conflict, an identical replay is idempotent, and a pull refuses to discard unsynced local
+  progress without `--force` (a replaced card is backed up first). Two-host integration test:
+  `tests/test_account_sync.py` (save on A, fetch on B, guest-visible `/player/getData` progress
+  restored). Not TeknoParrot Card Saving Online and no TP interop.
 
 ### Online matching (next release, fork, experimental)
 - **Independent world matchmaking (2 or 4 players)**: enable **Controls & Banapass → Options →

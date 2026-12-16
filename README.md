@@ -350,12 +350,39 @@ Each card can carry a **local account identity** (in the card file itself, key `
   another machine** together, with no server involved.
 
 Optional and off by default: point `[Account] ServiceUrl` in `mkdxhook.ini` (or `--service`) at an
-independent `/mkdx/v1` identity service you run yourself (for example the main project's
-`services/mkdx_auth`) and use `run.py identity login|create|remote-show|remote-card` to bind the
-card to a server account. The token is kept in `<data>/identity.token.json` (mode 0600), never in
-a card file, so exported cards carry no credential. This is **not** a TeknoParrot account or
-Card Saving Online, and there is no TeknoParrot interop; with `ServiceUrl` empty nothing leaves
-the machine. Details and limits: `agdx/identity.py`.
+independent `/mkdx/v1` identity service you run yourself and use
+`run.py identity login|create|remote-show|remote-card` to bind the card to a server account. The
+token is kept in `<data>/identity.token.json` (mode 0600), never in a card file, so exported cards
+carry no credential. This is **not** a TeknoParrot account or Card Saving Online, and there is no
+TeknoParrot interop; with `ServiceUrl` empty nothing leaves the machine. Details and limits:
+`agdx/identity.py`.
+
+#### Account-backed card saving across machines
+
+The fork ships its own small account service (`agdx/account_service.py`) for this; the main
+project's `services/mkdx_auth` answers the same identity contract but its card-save route stores
+MKBP card images, not the fork's JSON cards.
+
+```sh
+# On one machine (or a small VPS): serve the account + card-save service.
+python3 run.py identity serve --bind 127.0.0.1 --port 8080
+# On each machine, point mkdxhook.ini at it: [Account] ServiceUrl = http://host:8080
+python3 run.py identity create --service http://host:8080 --name MARIO --pin 1234 --active
+# Then, per machine: log in once (the token stays in identity.token.json, 0600).
+python3 run.py identity login --service http://host:8080 --name MARIO --pin 1234
+python3 run.py identity sync-push --active     # upload this card + progress
+python3 run.py identity sync-pull              # restore it on another machine
+python3 run.py identity sync-status
+```
+
+With `[Account] CardSync = 1` (default `0`) and a stored token, a game session downloads the
+active card before it starts and uploads it after it exits. The service stores the whole card
+JSON per account with a monotonic revision, a document SHA-256 and the saved-progress SHA-256;
+a stale revision is a conflict (`409`), an identical replay is idempotent, and the previous
+revisions stay as server-side backups. `sync-pull` refuses to discard local progress that was
+not synced unless `--force` is given (the replaced file is backed up under
+`cards/backup/cardsync-*` first). A sync failure never blocks play. See
+`docs/account-card-save.md`.
 
 ```sh
 python3 run.py identity show --active

@@ -72,6 +72,30 @@ WorldRelayPort = 20201
 Direct-LAN cabinets can instead use `run.py online lan-prepare` with unique
 Cabinet IDs and no authority (`WorldMode = lan`).
 
+## Hosting the account / card-save service
+
+Card saving across machines uses the same host but a separate TCP service
+(`agdx/account_service.py`); see `docs/account-card-save.md` for the contract.
+It can share the VPS with the GN authority:
+
+```sh
+python3 run.py identity serve --bind 0.0.0.0 --port 8080 \
+  --data-dir /var/lib/arcade-gdx-account
+```
+
+Open **TCP 8080** (or put it behind a TLS reverse proxy) and set on each
+machine:
+
+```ini
+[Account]
+ServiceUrl = http://YOUR.PUBLIC.IP:8080
+CardSync = 1        ; 0 = no automatic network in play (default)
+```
+
+The bearer token stays in `<data>/identity.token.json` (0600) on the player
+machine; the service stores only token digests and card documents, never a
+token inside a card.
+
 ## Boundaries
 
 This is our own independent service: not Namco All.Net/AMAuthd, not
