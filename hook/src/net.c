@@ -170,6 +170,9 @@ void net_hooks(HMODULE exe) {
     if (!cfg_int("General", "FakeStoreNetwork", 1)) return;
     GetPrivateProfileStringA("Network", "IP", "192.168.112.11", ip_str, sizeof ip_str, g_ini);
     GetPrivateProfileStringA("Network", "Gateway", "192.168.112.254", gw_str, sizeof gw_str, g_ini);
+    // Online seat launcher (agdx/world.py): per-launch seat IP/gateway override the INI.
+    { char e[64]; if (GetEnvironmentVariableA("MKDX_NETWORK_IP", e, sizeof e) > 0 && e[0]) lstrcpynA(ip_str, e, sizeof ip_str); }
+    { char e[64]; if (GetEnvironmentVariableA("MKDX_NETWORK_GATEWAY", e, sizeof e) > 0 && e[0]) lstrcpynA(gw_str, e, sizeof gw_str); }
     void *dummy;
 #define N(fn) dummy = NULL; iat_hook(exe, "IPHLPAPI.DLL", #fn, (void*)h_##fn, &dummy)
     N(GetAdaptersInfo); N(IcmpCreateFile); N(IcmpCloseHandle); N(IcmpSendEcho);

@@ -161,18 +161,32 @@ def play(lang=None, extra=()):
                 "again from your dump.")
         return 1
 
-    from . import server, camera
-    srv = server.start(server_port())
-    cam = camera.start() if not paths.WINDOWS else None
+    from . import server, camera, world
+    online = None
+    try:
+        wcfg = world.read_config()
+        if wcfg.enabled:
+            online = world.OnlineSession(wcfg)
+            online.enter()                       # waits for the 2/4-player room
+    except world.WorldError as e:
+        message(str(e))
+        return 1
+    srv = None
+    cam = None
     made = []
     try:
+        srv = server.start(server_port())
+        cam = camera.start() if not paths.WINDOWS else None
         if paths.WINDOWS:
             made, drive_env = windows_drives()
             cmd, env = [os.path.join(paths.GAME, paths.GAME_EXE)], paths.child_env(drive_env)
         else:
             cmd, env = linux_cmd()
         cmd += list(extra)
-        p = subprocess.Popen(cmd, cwd=paths.GAME, env=env)
+        if online is not None:
+            p = online.spawn(cmd, env, paths.GAME)
+        else:
+            p = subprocess.Popen(cmd, cwd=paths.GAME, env=env)
         p.wait()
         if not paths.WINDOWS:
             try:
@@ -186,7 +200,12 @@ def play(lang=None, extra=()):
     except FileNotFoundError as e:
         message(f"Couldn't start the game: {e}. On Linux, Wine must be installed.")
         return 1
+    except world.WorldError as e:
+        message(str(e))
+        return 1
     finally:
+        if online is not None:
+            online.close()
         if cam:
             cam.close()
         if srv:

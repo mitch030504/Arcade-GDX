@@ -867,7 +867,10 @@ class MainWindow(QMainWindow):
                  "Teclado: Enter + 5 · Controle: Start + Back/Select. Ao sair, o progresso do Banapass é salvo"),
                 ("Gamescope", "Tela cheia estável (gamescope) — Alt+Tab sem bagunçar a tela", 1,
                  "Roda o jogo dentro do gamescope, que estica a imagem para a sua tela. "
-                 "Sem isso, o Wine troca a resolução e ao voltar do Alt+Tab a imagem fica no canto")):
+                 "Sem isso, o Wine troca a resolução e ao voltar do Alt+Tab a imagem fica no canto"),
+                ("OnlineMatching", "Partidas online (matching mundial, 2 ou 4 jogadores)", 0,
+                 "Liga o serviço de matching/relay embutido (portas UDP 20200/20201) e a rede do assento. "
+                 "Abra 2 ou 4 instâncias com pastas de dados diferentes; [Network] WorldHost aponta para um servidor externo")):
             cb = QCheckBox(tx(text)); cb.setToolTip(tx(tip))
             cb.setChecked(self.cfg.getint("Options", key, fallback=default) == 1)
             cb.toggled.connect(self.on_opt)
@@ -957,7 +960,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options"):
+        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Network"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):

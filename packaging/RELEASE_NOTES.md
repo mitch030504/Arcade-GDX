@@ -11,6 +11,18 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 [Visual C++ 2010 Redistributable **x86**](https://www.microsoft.com/download/details.aspx?id=26999) and the
 [DirectX End-User Runtime (June 2010)](https://www.microsoft.com/download/details.aspx?id=8109). See the README for everything else.
 
+### Online matching (next release, fork, experimental)
+- **Independent world matchmaking (2 or 4 players)**: enable **Controls & Banapass → Options →
+  Partidas online** (`[Options] OnlineMatching = 1`) or `[Network] WorldService = 0` with a
+  `run.py online serve` host. The first seat starts the embedded authority (UDP 20200) and L2 relay
+  (UDP 20201), each seat joins a room, applies its LAN group/slot/IP to `testmode_*.bin`,
+  `NetConfig.csv` and `mkdxhook.ini`, and runs the game in a private rootless network namespace
+  whose TAP is bridged to the relay. Not Namco All.Net / not TeknoParrot; no interop. Needs Linux
+  `unshare` user namespaces and `/dev/net/tun` (`python3 run.py online doctor`). Host/seat mesh
+  tests pass; live 4-cabinet Wine validation is still pending.
+- **Tests**: `tests/test_world.py` covers options, seat file preparation, embedded service
+  reuse/locking, 4-seat room + relay replication and a 4-netns TAP discovery/session mesh.
+
 ### Controller fixes (next release, fork)
 - **Test Mode navigation can be scripted**: `[Test] KeysAtMs` in `mkdxhook.ini` (or
   `MKDX_TEST_KEYS_AT_MS`) presses Up/Down/Enter/Test/Service/... at set times, e.g.

@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""Host tests for the independent online world plane (agdx.world).
+
+No game, Wine or GPU is needed.  The integration mesh at the end uses the
+real rootless ``unshare -Urn`` TAP seat helper and is skipped when this host
+has no unprivileged user namespaces or /dev/net/tun.
+"""
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from agdx import testmode as tm  # noqa: E402
+from agdx import world  # noqa: E402
+from agdx.world_gn import (  # noqa: E402
+    GnClient,
+    TunnelCodec,
+    TUNNEL_TYPE_ACK,
+    TUNNEL_TYPE_DATA,
+    TUNNEL_OK,
+)
+
+NETCONFIG = (
+    b"// NetConfig.csv,,\r\n"
+    b"[System],,,\r\n"
+    b"NET_USE_LAN,FALSE,note,\r\n"
+    b"NET_USE_INTERNET,FALSE,note,\r\n"
+    b"NET_USE_SHAREK,FALSE,note,\r\n"
+    b"NET_PCB_ID,0,note,\r\n"
+    b"NET_GROUP,0,note,\r\n"
+    b"NET_BP_ACCESS_CODE,,note,\r\n"
+)
+
+MESH_GUEST = r'''
+import json, socket, subprocess, sys, time
+slot = int(sys.argv[1]); group = int(sys.argv[2]); out = sys.argv[3]
+own = subprocess.run(["ip", "-4", "-o", "addr", "show", "eth0"],
+                     capture_output=True, text=True).stdout.split()[3].split("/")[0]
+disc = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+disc.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+disc.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+disc.bind(("0.0.0.0", 20199))
+sess = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+sess.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+sess.bind(("0.0.0.0", 20100))
+wire = bytes([0x4D, 0x4B, 0x33, 0x12, 0x10, 0, group, slot])
+peers = set(); deadline = time.time() + 3.0; last = 0
+while time.time() < deadline:
+    now = time.time()
+    if now - last > 0.15:
+        disc.sendto(wire, ("255.255.255.255", 20199)); last = now
+    disc.settimeout(0.05)
+    try:
+        data, addr = disc.recvfrom(1024)
+    except socket.timeout:
+        continue
+    if len(data) == 8 and data[:5] == b"MK3\x12\x10" and data[6] == group and addr[0] != own:
+        peers.add(addr[0])
+received = set(); deadline = time.time() + 3.0; last = 0
+while time.time() < deadline and len(received) < len(peers):
+    now = time.time()
+    if now - last > 0.2:
+        for ip in sorted(peers):
+            sess.sendto(b"\x0f\x00\x1fHELLO" + bytes([slot]), (ip, 20100))
+        last = now
+    sess.settimeout(0.05)
+    try:
+        data, addr = sess.recvfrom(1024)
+    except socket.timeout:
+        continue
+    if data.startswith(b"\x0f\x00\x1fHELLO") and addr[0] != own:
+        received.add(addr[0])
+open(out, "w").write(json.dumps({
+    "slot": slot, "ip": own, "peers": sorted(peers),
+    "received": sorted(received)}))
+'''
+
+
+def _wait_status(host, port, value=True, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        client = GnClient(host, port, timeout=0.4, attempts=1)
+        try:
+            last = client.request("status")
+            if bool(last) is value:
+                return last
+        except Exception:
+            pass
+        finally:
+            client.close()
+        time.sleep(0.05)
+    return last
+
+
+class ConfigTests(unittest.TestCase):
+    def test_fork_default_ini_has_online_off_and_fixed_ports(self):
+        cfg = world.read_config(os.path.join(ROOT, "hook", "mkdxhook.ini"))
+        self.assertFalse(cfg.enabled)
+        self.assertEqual(cfg.control_port, 20200)
+        self.assertEqual(cfg.relay_port, 20201)
+        self.assertEqual(cfg.capacity, 4)
+        self.assertEqual(cfg.service, "auto")
+        self.assertEqual(cfg.host, "127.0.0.1")
+        self.assertTrue(cfg.netns)
+
+    def test_config_options_parse_and_invalid_values_fail(self):
+        with tempfile.TemporaryDirectory() as d:
+            ini = os.path.join(d, "mkdxhook.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write(
+                    "[Options]\nOnlineMatching = 1\n[Network]\n"
+                    "WorldService = 0\nWorldHost = 203.0.113.5\n"
+                    "WorldControlPort = 21200\nWorldRelayPort = 21201\n"
+                    "WorldCapacity = 2\nWorldCC = 100\nWorldMode = internet\n"
+                    "WorldRegion = EU\nWorldNearby = 0\nWorldName = MARIO\n"
+                    "WorldPeerSeed = seat-1\nWorldQueueTimeout = 5\n"
+                    "WorldHeartbeatSeconds = 0.5\nWorldNetns = 0\n"
+                    "[Card]\nName = CARDNAME\n")
+            cfg = world.read_config(ini)
+            self.assertTrue(cfg.enabled)
+            self.assertEqual(cfg.service, "0")
+            self.assertEqual(cfg.host, "203.0.113.5")
+            self.assertEqual((cfg.control_port, cfg.relay_port), (21200, 21201))
+            self.assertEqual(cfg.capacity, 2)
+            self.assertEqual(cfg.cc, 100)
+            self.assertEqual(cfg.mode, "internet")
+            self.assertEqual(cfg.region, "EU")
+            self.assertFalse(cfg.nearby)
+            self.assertEqual(cfg.display_name, "MARIO")
+            self.assertEqual(cfg.peer_seed, "seat-1")
+            self.assertEqual(cfg.queue_timeout, 5.0)
+            self.assertEqual(cfg.heartbeat_seconds, 0.5)
+            self.assertFalse(cfg.netns)
+
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[Options]\nOnlineMatching = 1\n[Network]\nWorldCapacity = 3\n")
+            with self.assertRaises(world.WorldError):
+                world.read_config(ini)
+
+    def test_seat_addresses_and_mac(self):
+        self.assertEqual([world.seat_ip(i) for i in range(4)],
+                         ["192.168.112.11", "192.168.112.12",
+                          "192.168.112.13", "192.168.112.14"])
+        self.assertEqual(world.seat_mac(0), "02:4b:44:58:00:00")
+        self.assertEqual(world.seat_mac(3), "02:4b:44:58:00:03")
+        with self.assertRaises(world.WorldError):
+            world.seat_ip(4)
+
+
+class SeatPreparationTests(unittest.TestCase):
+    def _tree(self, d):
+        game = os.path.join(d, "game")
+        cfgdir = os.path.join(game, "Data", "System", "Config")
+        os.makedirs(cfgdir)
+        netconfig = os.path.join(cfgdir, "NetConfig.csv")
+        with open(netconfig, "wb") as f:
+            f.write(NETCONFIG)
+        saves_f = os.path.join(d, "saves", "F")
+        saves_g = os.path.join(d, "saves", "G")
+        os.makedirs(os.path.join(saves_f, "TestMode"))
+        ini = os.path.join(game, "mkdxhook.ini")
+        with open(ini, "w", encoding="utf-8") as f:
+            f.write("; keep this comment\n[Options]\nOnlineMatching = 0\n"
+                    "[Network]\nIP = 192.168.112.11\nGateway = 192.168.112.254\n")
+        return game, saves_f, saves_g, netconfig, ini
+
+    def test_prepare_patches_netconfig_testmode_and_ini(self):
+        with tempfile.TemporaryDirectory() as d:
+            game, saves_f, saves_g, netconfig, ini = self._tree(d)
+            record = tm.Record.factory()
+            record.set("credits", 5)
+            source = os.path.join(saves_f, "TestMode", "testmode_100.bin")
+            tm.safe_write(record, source)
+
+            info = world.prepare_seat_paths(
+                7, 2, game_dir=game, saves_f=saves_f, saves_g=saves_g,
+                ini_path=ini)
+            self.assertEqual(info["slot"], 2)
+            self.assertEqual(info["group"], 7)
+            self.assertEqual(info["ip"], "192.168.112.13")
+            self.assertEqual(info["env"]["MKDX_NETWORK_IP"], "192.168.112.13")
+
+            with open(netconfig, "rb") as fh:
+                data = fh.read()
+            self.assertIn(b"NET_GROUP,7,note,", data)
+            self.assertIn(b"NET_PCB_ID,3,note,", data)
+            self.assertIn(b"NET_USE_LAN,TRUE,note,", data)
+            self.assertIn(b"NET_USE_INTERNET,FALSE,note,", data)
+            self.assertIn(b"NET_USE_SHAREK,FALSE,note,", data)
+            self.assertIn(b"NET_BP_ACCESS_CODE,,note,", data)
+
+            f_rec = tm.Record.from_file(source)
+            self.assertEqual(f_rec.get("lan_group"), 7)
+            self.assertEqual(f_rec.get("cabinet_id"), 2)
+            self.assertEqual(f_rec.get("credits"), 5)     # preserved
+            self.assertEqual(len(info["testmode"]["patched"]), 1)
+            self.assertEqual(len(info["testmode"]["created"]), 1)
+            g_files = os.listdir(os.path.join(saves_g, "TestMode"))
+            self.assertEqual(len(g_files), 1)
+            g_rec = tm.Record.from_file(os.path.join(saves_g, "TestMode", g_files[0]))
+            self.assertEqual((g_rec.get("lan_group"), g_rec.get("cabinet_id")), (7, 2))
+
+            with open(ini, encoding="utf-8") as fh:
+                ini_text = fh.read()
+            self.assertIn("; keep this comment", ini_text)
+            self.assertIn("IP = 192.168.112.13", ini_text)
+            self.assertIn("OnlineMatching = 0", ini_text)
+
+            # Idempotent second pass: no second record is created in G.
+            info2 = world.prepare_seat_paths(
+                7, 2, game_dir=game, saves_f=saves_f, saves_g=saves_g,
+                ini_path=ini)
+            self.assertEqual(info2["testmode"]["created"], [])
+            self.assertEqual(len(os.listdir(os.path.join(saves_g, "TestMode"))), 1)
+
+    def test_missing_netconfig_is_a_world_error(self):
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(world.WorldError):
+                world.prepare_seat_paths(1, 0, game_dir=d,
+                                         saves_f=os.path.join(d, "F"),
+                                         saves_g=os.path.join(d, "G"),
+                                         ini_path=os.path.join(d, "x.ini"))
+
+    def test_set_ini_option_inserts_section_when_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            ini = os.path.join(d, "mkdxhook.ini")
+            with open(ini, "w", encoding="utf-8") as f:
+                f.write("[Options]\nA = 1\n")
+            world.set_ini_option(ini, "Network", "IP", "192.168.112.12")
+            with open(ini, encoding="utf-8") as fh:
+                text = fh.read()
+            self.assertIn("[Network]", text)
+            self.assertIn("IP = 192.168.112.12", text)
+            self.assertIn("A = 1", text)
+
+
+class ServiceTests(unittest.TestCase):
+    def test_embedded_service_threads_and_auto_reuse(self):
+        cfg = world.WorldConfig(
+            enabled=True, service="auto", host="127.0.0.1",
+            bind="127.0.0.1", control_port=0, relay_port=0)
+        svc = world.WorldService(cfg)
+        ep = svc.start()
+        self.assertTrue(ep["owned"])
+        self.assertGreater(ep["control_port"], 0)
+        self.assertGreater(ep["relay_port"], 0)
+        try:
+            st = svc.status()
+            self.assertEqual(st["service"]["service"], "mkdx_gn")
+            self.assertEqual(st["relay"]["port"], ep["relay_port"])
+            reply = world._probe_status("127.0.0.1", ep["control_port"],
+                                        timeout=1.0, attempts=2)
+            self.assertIsNotNone(reply)
+            self.assertIn("service", reply)
+        finally:
+            svc.stop()
+        self.assertIsNone(world._probe_status("127.0.0.1", ep["control_port"],
+                                              timeout=0.2, attempts=1))
+
+    def test_auto_reuses_existing_service_on_fixed_ports(self):
+        # Pick free UDP ports first, then exercise the host file lock.
+        probes = []
+        for _ in range(2):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.bind(("127.0.0.1", 0))
+            probes.append(s)
+        control = probes[0].getsockname()[1]
+        relay = probes[1].getsockname()[1]
+        for s in probes:
+            s.close()
+        cfg = world.WorldConfig(
+            enabled=True, service="auto", host="127.0.0.1",
+            bind="127.0.0.1", control_port=control, relay_port=relay)
+        first = world.WorldService(cfg)
+        second = world.WorldService(cfg)
+        try:
+            ep1 = first.start()
+            self.assertTrue(ep1["owned"])
+            ep2 = second.start()
+            self.assertFalse(ep2["owned"])
+            self.assertTrue(ep2["reused"])
+            # Stopping the reusing seat must not stop the owner.
+            second.stop()
+            self.assertIsNotNone(world._probe_status(
+                "127.0.0.1", control, timeout=1.0, attempts=2))
+        finally:
+            second.stop()
+            first.stop()
+
+
+class SeatAgentTests(unittest.TestCase):
+    def test_four_seats_room_and_relay_replication(self):
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        agents = []
+        try:
+            for i in range(4):
+                cfg = world.WorldConfig(
+                    enabled=True, service="0", host="127.0.0.1",
+                    control_port=ep["control_port"],
+                    relay_port=ep["relay_port"], peer_seed=f"seat-{i}",
+                    capacity=4, display_name=f"P{i}", queue_timeout=5)
+                agent = world.SeatAgent(cfg)
+                agent.register()
+                agents.append(agent)
+
+            # Queue concurrently; the fourth completes the room.
+            threads = [threading.Thread(target=a.queue) for a in agents]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+            for a in agents:
+                if not a.you.get("room_id"):
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline and not a.you.get("room_id"):
+                        a.heartbeat()
+                        time.sleep(0.05)
+            self.assertEqual({a.room_id for a in agents}, {agents[0].room_id})
+            self.assertEqual([a.slot for a in agents], [0, 1, 2, 3])
+            self.assertEqual({a.group for a in agents}, {agents[0].group})
+            self.assertEqual([a.you["virtual_ip"] for a in agents],
+                             [world.seat_ip(i) for i in range(4)])
+            keys = {a.you["relay"]["key"] for a in agents}
+            self.assertEqual(len(keys), 1)
+
+            # Four raw tunnel members replicate discovery and session frames.
+            room_id = int(agents[0].room_id, 16)
+            key = bytes.fromhex(keys.pop())
+            socks = []
+            try:
+                for _ in range(4):
+                    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                    s.bind(("127.0.0.1", 0))
+                    s.settimeout(2.0)
+                    s.sendto(TunnelCodec.hello(room_id, key),
+                             ("127.0.0.1", ep["relay_port"]))
+                    data, _ = s.recvfrom(4096)
+                    ttype, got_room, status, _payload = TunnelCodec.decode(data)
+                    self.assertEqual((ttype, got_room, status),
+                                     (TUNNEL_TYPE_ACK, room_id, TUNNEL_OK))
+                    socks.append(s)
+                for i, s in enumerate(socks):
+                    frame = b"\x0f\x00\x1f" + bytes([i]) * 28
+                    s.sendto(TunnelCodec.data(room_id, i + 1, frame),
+                             ("127.0.0.1", ep["relay_port"]))
+                received = 0
+                for s in socks:
+                    for _ in range(3):
+                        data, _ = s.recvfrom(4096)
+                        ttype, got_room, _seq, payload = TunnelCodec.decode(data)
+                        if ttype == TUNNEL_TYPE_DATA and got_room == room_id and payload:
+                            received += 1
+                self.assertEqual(received, 4 * 3)
+            finally:
+                for s in socks:
+                    s.close()
+            # Heartbeats keep the member alive and expose the room.
+            reply = agents[0].heartbeat()
+            self.assertEqual(reply["room"]["room_id"], agents[0].room_id)
+            self.assertEqual(len(reply["room"]["members"]), 4)
+        finally:
+            for a in agents:
+                a.leave()
+                a.close()
+            svc.stop()
+
+
+class OnlineSessionTests(unittest.TestCase):
+    def test_session_enter_prepare_and_launch_env_without_netns(self):
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        with tempfile.TemporaryDirectory() as d:
+            sessions = []
+            results = {}
+            try:
+                for i in range(2):
+                    root = os.path.join(d, f"seat{i}")
+                    game = os.path.join(root, "game")
+                    cfgdir = os.path.join(game, "Data", "System", "Config")
+                    os.makedirs(cfgdir)
+                    with open(os.path.join(cfgdir, "NetConfig.csv"), "wb") as f:
+                        f.write(NETCONFIG)
+                    saves_f = os.path.join(root, "saves", "F")
+                    saves_g = os.path.join(root, "saves", "G")
+                    ini = os.path.join(game, "mkdxhook.ini")
+                    with open(ini, "w", encoding="utf-8") as f:
+                        f.write("[Options]\nOnlineMatching = 1\n[Network]\n"
+                                "IP = 192.168.112.11\n")
+                    cfg = world.WorldConfig(
+                        enabled=True, service="0", host="127.0.0.1",
+                        control_port=ep["control_port"],
+                        relay_port=ep["relay_port"], peer_seed=f"session-{i}",
+                        capacity=2, display_name=f"S{i}", queue_timeout=5,
+                        heartbeat_seconds=0.2, netns=False)
+                    session = world.OnlineSession(
+                        cfg, game_dir=game, saves_f=saves_f,
+                        saves_g=saves_g, ini_path=ini)
+                    sessions.append((session, root, game, ini))
+
+                def enter(idx):
+                    try:
+                        results[idx] = sessions[idx][0].enter()
+                    except Exception as exc:  # pragma: no cover - assertion below
+                        results[idx] = exc
+
+                threads = [threading.Thread(target=enter, args=(i,))
+                           for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=8)
+                self.assertTrue(all(isinstance(results.get(i), dict)
+                                    for i in range(2)), results)
+                self.assertEqual({results[i]["room_id"] for i in range(2)},
+                                 {results[0]["room_id"]})
+                self.assertEqual({results[i]["slot"] for i in range(2)}, {0, 1})
+
+                proc = sessions[0][0].spawn(
+                    [sys.executable, "-c",
+                     "import os,sys; open(sys.argv[1],'w').write("
+                     "os.environ['MKDX_NETWORK_IP']+'|'+os.environ['MKDX_NETWORK_GATEWAY'])",
+                     os.path.join(sessions[0][1], "env.txt")],
+                    paths_env(), sessions[0][2])
+                self.assertEqual(proc.wait(timeout=5), 0)
+                with open(os.path.join(sessions[0][1], "env.txt")) as fh:
+                    written = fh.read()
+                slot = results[0]["slot"]
+                self.assertEqual(written,
+                                 f"{world.seat_ip(slot)}|192.168.112.254")
+
+                # Prepared guest files hold the room's group/slot.
+                slot1 = results[1]["slot"]
+                rec = tm.Record.from_file(os.path.join(
+                    sessions[1][1], "saves", "F", "TestMode",
+                    os.listdir(os.path.join(sessions[1][1], "saves", "F",
+                                            "TestMode"))[0]))
+                self.assertEqual(rec.get("lan_group"), results[1]["group"])
+                self.assertEqual(rec.get("cabinet_id"), slot1)
+                with open(sessions[1][3], encoding="utf-8") as fh:
+                    ini_text = fh.read()
+                self.assertIn(f"IP = {world.seat_ip(slot1)}", ini_text)
+            finally:
+                for session, *_ in sessions:
+                    session.close()
+                svc.stop()
+
+
+def paths_env():
+    env = os.environ.copy()
+    return env
+
+
+def _session_tree(root):
+    game = os.path.join(root, "game")
+    cfgdir = os.path.join(game, "Data", "System", "Config")
+    os.makedirs(cfgdir)
+    with open(os.path.join(cfgdir, "NetConfig.csv"), "wb") as fh:
+        fh.write(NETCONFIG)
+    saves_f = os.path.join(root, "saves", "F")
+    saves_g = os.path.join(root, "saves", "G")
+    ini = os.path.join(game, "mkdxhook.ini")
+    with open(ini, "w", encoding="utf-8") as fh:
+        fh.write("[Options]\nOnlineMatching = 1\n[Network]\n"
+                 "IP = 192.168.112.11\n")
+    return game, saves_f, saves_g, ini
+
+
+def _netns_available():
+    try:
+        chk = world._doctor()
+    except Exception:
+        return False
+    return bool(chk.get("netns_ok")) and bool(chk.get("dev_net_tun"))
+
+
+class NetnsMeshTests(unittest.TestCase):
+    @unittest.skipUnless(_netns_available(),
+                         "rootless unshare -Urn + /dev/net/tun unavailable")
+    def test_online_session_spawn_uses_netns_helper_and_seat_env(self):
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        with tempfile.TemporaryDirectory() as d:
+            sessions = []
+            results = {}
+            try:
+                for i in range(2):
+                    root = os.path.join(d, f"seat{i}")
+                    game, saves_f, saves_g, ini = _session_tree(root)
+                    cfg = world.WorldConfig(
+                        enabled=True, service="0", host="127.0.0.1",
+                        control_port=ep["control_port"],
+                        relay_port=ep["relay_port"], peer_seed=f"live-{i}",
+                        capacity=2, display_name=f"L{i}", queue_timeout=5,
+                        heartbeat_seconds=0.2, netns=True)
+                    sessions.append((world.OnlineSession(
+                        cfg, game_dir=game, saves_f=saves_f, saves_g=saves_g,
+                        ini_path=ini), root, game))
+
+                def enter(i):
+                    try:
+                        results[i] = sessions[i][0].enter()
+                    except Exception as exc:  # pragma: no cover
+                        results[i] = exc
+
+                threads = [threading.Thread(target=enter, args=(i,))
+                           for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=8)
+                self.assertTrue(all(isinstance(results.get(i), dict)
+                                    for i in range(2)), results)
+                procs = []
+                for i, (session, root, game) in enumerate(sessions):
+                    out = os.path.join(root, "netns.txt")
+                    script = ("import os,socket,sys,subprocess;"
+                              "ip=subprocess.run(['ip','-4','-o','addr','show','eth0'],"
+                              "capture_output=True,text=True).stdout;"
+                              "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM);"
+                              "s.bind(('0.0.0.0',20199));s.close();"
+                              "open(sys.argv[1],'w').write("
+                              "os.environ['MKDX_NETWORK_IP']+'|'+ip)")
+                    proc = session.spawn(
+                        [sys.executable, "-c", script, out],
+                        paths_env(), game)
+                    procs.append((proc, out))
+                for i, (session, _root, _game) in enumerate(sessions):
+                    proc, out = procs[i]
+                    self.assertEqual(proc.wait(timeout=10), 0)
+                    with open(out, encoding="utf-8") as fh:
+                        text = fh.read()
+                    slot = results[i]["slot"]
+                    self.assertTrue(text.startswith(
+                        world.seat_ip(slot) + "|"), text)
+                    self.assertIn(f"inet {world.seat_ip(slot)}/24", text)
+                    snap = session.snapshot()
+                    self.assertIsNotNone(snap["bridge"])
+            finally:
+                for session, *_ in sessions:
+                    session.close()
+                svc.stop()
+
+    @unittest.skipUnless(_netns_available(),
+                         "rootless unshare -Urn + /dev/net/tun unavailable")
+    def test_four_seat_tap_netns_discovery_and_session_over_relay(self):
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        agents = []
+        seats = []
+        outdir = tempfile.mkdtemp(prefix="agdx-world-mesh-")
+        try:
+            for i in range(4):
+                cfg = world.WorldConfig(
+                    enabled=True, service="0", host="127.0.0.1",
+                    control_port=ep["control_port"],
+                    relay_port=ep["relay_port"], peer_seed=f"netns-{i}",
+                    capacity=4, display_name=f"N{i}", queue_timeout=5)
+                agent = world.SeatAgent(cfg)
+                agent.register()
+                agents.append(agent)
+            threads = [threading.Thread(target=a.queue) for a in agents]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=5)
+            for a in agents:
+                if not a.you.get("room_id"):
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline and not a.you.get("room_id"):
+                        a.heartbeat()
+                        time.sleep(0.05)
+            self.assertEqual([a.slot for a in agents], [0, 1, 2, 3])
+            for i, agent in enumerate(agents):
+                script = os.path.join(outdir, f"guest{i}.py")
+                with open(script, "w", encoding="utf-8") as f:
+                    f.write(MESH_GUEST)
+                out = os.path.join(outdir, f"out{i}.json")
+                seat = world.start_seat_process(
+                    [sys.executable, script, str(agent.slot),
+                     str(agent.group), out],
+                    os.environ.copy(), ROOT, agent.slot)
+                relay = agent.you["relay"]
+                bridge = world.RelayBridge(
+                    "127.0.0.1", int(relay["port"]),
+                    int(relay["room_id"], 16),
+                    bytes.fromhex(relay["key"]), seat.tap_fd, seat.tap_name)
+                seat.tap_fd = -1  # ownership moves to the bridge
+                bridge.hello()
+                bridge.start()
+                seats.append((seat, bridge, out))
+            for seat, _bridge, _out in seats:
+                seat.go()
+            for i, (seat, bridge, out) in enumerate(seats):
+                self.assertEqual(seat.wait(timeout=15), 0, f"guest {i}")
+                with open(out, encoding="utf-8") as fh:
+                    data = json.load(fh)
+                expect_peers = sorted(world.seat_ip(j) for j in range(4)
+                                      if j != i)
+                self.assertEqual(data["peers"], expect_peers)
+                self.assertEqual(data["received"], expect_peers)
+                snap = bridge.snapshot()
+                self.assertGreater(snap["frames_in"], 0)
+                self.assertGreater(snap["frames_out"], 0)
+                self.assertEqual(snap["peer_slots"],
+                                 [j for j in range(4) if j != i])
+        finally:
+            for seat, bridge, _out in seats:
+                bridge.stop()
+                if seat.poll() is None:
+                    seat.kill()
+                seat.close()
+                seat.close_tap()
+            for a in agents:
+                a.leave()
+                a.close()
+            svc.stop()
+            shutil.rmtree(outdir, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

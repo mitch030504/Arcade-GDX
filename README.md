@@ -176,6 +176,81 @@ on native Windows. If SDL3 does not see the controller, check that your user can
 - Deleted cards go to `cards/lixeira/` (trash); quitting from the pause window keeps the last
   20 backups in `cards/backup/`.
 
+## Online matching (world, 2 or 4 players)
+
+The fork has an optional independent online plane for 4-player (or 2-player)
+matching. It is **experimental** on Linux/Wine: the authority, relay, seat
+agent and rootless network-namespace mesh are implemented and host-tested,
+while a live 4-cabinet Wine route still needs operator validation. It is our
+own service (`GnService` control UDP 20200 + `GnRelay` UDP 20201); it is not
+Namco All.Net and not TeknoParrot's service, and there is no interop claim.
+
+Turn it on with **Controls & Banapass → Options → Partidas online** or in
+`mkdxhook.ini`:
+
+```ini
+[Options]
+OnlineMatching = 1
+
+[Network]
+WorldService = auto        ; auto = start embedded unless ports already serve · 1 = embedded only · 0 = connect to WorldHost
+WorldHost = 127.0.0.1      ; authority/relay address this seat connects to
+WorldBind = 127.0.0.1      ; embedded listener (0.0.0.0 for a public server)
+WorldRelayHost =           ; advertised relay host (default: WorldHost)
+WorldControlPort = 20200
+WorldRelayPort = 20201
+WorldCapacity = 4          ; 2 or 4
+WorldMode = world
+WorldCC = 150
+WorldCourse = random
+WorldRegion =
+WorldNearby = 1
+WorldName =                ; default: card name / hostname
+WorldPeerSeed =            ; default: hostname + data folder (stable rejoin identity)
+WorldQueueTimeout = 120
+WorldHeartbeatSeconds = 2
+WorldNetns = 1             ; private rootless seat network namespace + TAP
+```
+
+When `OnlineMatching = 1`, Play first joins/forms a room in the authority (the
+first seat starts the embedded authority/relay threads, the others reuse them
+through a host lock). It then writes the room's LAN group/slot into this
+seat's `testmode_*.bin` records and `NetConfig.csv`, writes the slot IP
+(`192.168.112.11`–`.14`) into `[Network] IP` (and `MKDX_NETWORK_IP`), and
+starts the game in its own private rootless network namespace. Its `eth0` is a
+TAP whose frames the launcher tunnels verbatim to the relay; the game's own
+discovery broadcast (20199) and unicast session frames (20100) are unchanged.
+The game never talks to the service directly — its matching scene still does
+the match, with the room's members visible on one L2 segment.
+
+To play 2 or 4 seats on one PC, give each seat its own data folder and start
+them together (each waits for the room before launching the game):
+
+```sh
+python3 run.py --data /path/seat1 --play & python3 run.py --data /path/seat2 --play &
+# four players: add seat3 and seat4 (set WorldCapacity = 4, the default)
+```
+
+The seat helper needs Linux `unshare` with unprivileged user namespaces and
+`/dev/net/tun`. Check with `python3 run.py online doctor`. If user namespaces
+are disabled, run with `CAP_NET_ADMIN`/as root (the helper then uses
+`unshare -n`) or pre-create the namespace. Windows seat networking is not
+implemented yet.
+
+For a WAN/VPS authority, run the standalone service on the server (open UDP
+20200 and 20201) and point each seat at it:
+
+```sh
+python3 run.py online serve --bind 0.0.0.0 --relay-host your.server.example
+# on each cabinet: [Network] WorldService = 0, WorldHost = your.server.example
+python3 run.py online status                  # printed JSON status/rooms
+```
+
+Each cabinet only needs outbound UDP to the authority/relay; the guest's own
+ports stay inside its seat segment. Configuration, wire protocol and boundary
+details are in `agdx/world.py` and `agdx/world_gn.py` (the latter is our
+independent protocol implementation, vendored for the fork).
+
 ## Where things go
 
 ```
