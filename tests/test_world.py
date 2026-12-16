@@ -23,7 +23,10 @@ from agdx import testmode as tm  # noqa: E402
 from agdx import world  # noqa: E402
 from agdx.world_gn import (  # noqa: E402
     GnClient,
+    GnError,
+    RoomAuthority,
     TunnelCodec,
+    peer_identity,
     TUNNEL_TYPE_ACK,
     TUNNEL_TYPE_DATA,
     TUNNEL_OK,
@@ -377,6 +380,468 @@ class SeatAgentTests(unittest.TestCase):
                 a.leave()
                 a.close()
             svc.stop()
+
+
+def _room_agents(ep, capacity, prefix):
+    """Register + queue ``capacity`` SeatAgents; return them sorted by slot."""
+    agents = []
+    for i in range(capacity):
+        cfg = world.WorldConfig(
+            enabled=True, service="0", host="127.0.0.1",
+            control_port=ep["control_port"], relay_port=ep["relay_port"],
+            peer_seed=f"{prefix}-{i}", capacity=capacity,
+            display_name=f"{prefix}{i}", queue_timeout=5)
+        agent = world.SeatAgent(cfg)
+        agent.register()
+        agents.append(agent)
+    threads = [threading.Thread(target=a.queue) for a in agents]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    for a in agents:
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not a.you.get("room_id"):
+            a.heartbeat()
+            time.sleep(0.05)
+    assert all(a.you.get("room_id") for a in agents), \
+        [a.you for a in agents]
+    agents.sort(key=lambda a: a.slot)
+    return agents
+
+
+def _close_agents(agents):
+    for a in agents:
+        try:
+            a.leave()
+        except Exception:
+            pass
+        a.close()
+
+
+class DisconnectLifecycleTests(unittest.TestCase):
+    """E4: a dropped member is marked, survivors finish, rejoin is same-slot."""
+
+    def _service(self):
+        cfg = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(cfg)
+        return svc, svc.start()
+
+    def test_four_player_disconnect_survivors_commit_once_and_rejoin(self):
+        svc, ep = self._service()
+        agents = []
+        try:
+            agents = _room_agents(ep, 4, "drop4")
+            for a in agents:
+                a.start(sel=40)
+            victim = agents[3]
+            # The victim reported first, then drops mid-race.
+            victim.results(1, finish_time_ms=60000, round_number=1)
+            reply = victim.disconnect("link-down")
+            room = reply["room"]
+            member = next(m for m in room["members"] if m["slot"] == 3)
+            self.assertTrue(member["disconnected"])
+            self.assertEqual(room["connected"], 3)
+            self.assertIsNone(reply["commit"])  # race continues, no commit yet
+            survivor_view = agents[0].heartbeat()["you"]
+            self.assertEqual({p["slot"] for p in survivor_view["participants"]},
+                             {0, 1, 2})
+            # Disconnect is idempotent (the client strips the reply's "ok").
+            again = victim.disconnect("link-down")
+            self.assertTrue(next(m for m in again["room"]["members"]
+                                 if m["slot"] == 3)["disconnected"])
+
+            commit = None
+            for slot, position in ((0, 2), (1, 3), (2, 4)):
+                commit = agents[slot].results(
+                    position, finish_time_ms=position * 10000,
+                    round_number=1)["commit"]
+            self.assertEqual(commit["state"], "finished")
+            self.assertTrue(commit["exactly_once"])
+            by_slot = {r["slot"]: r for r in commit["results"]}
+            # The dropped leader keeps its finish; survivors are ranked after it.
+            self.assertEqual(
+                (by_slot[3]["status"], by_slot[3]["position"]), ("finished", 1))
+            self.assertEqual([by_slot[s]["position"] for s in (0, 1, 2)],
+                             [2, 3, 4])
+
+            # Replay of a survivor result returns the very same commit.
+            replay = agents[0].results(2, finish_time_ms=20000,
+                                        round_number=1)
+            self.assertEqual(replay["commit"]["commit_id"],
+                             commit["commit_id"])
+            # A conflicting replay is refused, never a second commit.
+            with self.assertRaises(GnError) as caught:
+                agents[0].results(4, finish_time_ms=20000, round_number=1)
+            self.assertEqual(caught.exception.code, "result_conflict")
+
+            # Rejoin: same slot, committed row visible, commit untouched.
+            rejoined = victim.rejoin()
+            self.assertEqual(victim.slot, 3)
+            self.assertEqual(rejoined["committed"]["position"], 1)
+            self.assertEqual(rejoined["committed"]["status"], "finished")
+            self.assertEqual(rejoined["commit"]["commit_id"],
+                             commit["commit_id"])
+            self.assertFalse(next(
+                m for m in rejoined["room"]["members"]
+                if m["slot"] == 3)["disconnected"])
+            self.assertEqual(next(
+                m for m in rejoined["room"]["members"]
+                if m["slot"] == 3)["rejoin_count"], 1)
+
+            # Everyone connected can requeue into round 2.
+            for a in agents:
+                a.requeue()
+            self.assertEqual(agents[0].heartbeat()["room"]["round"], 2)
+        finally:
+            _close_agents(agents)
+            svc.stop()
+
+    def test_four_player_drop_before_reporting_is_dnf_and_late_is_kept(self):
+        svc, ep = self._service()
+        agents = []
+        try:
+            agents = _room_agents(ep, 4, "drop4b")
+            for a in agents:
+                a.start(sel=40)
+            victim = agents[2]
+            victim.disconnect("link-down")
+            commit = None
+            # Reported positions skip the dropped cabinet's slot result (4);
+            # the commit normalises them to a 1..3 permutation.
+            for slot, position in ((0, 1), (1, 2), (3, 4)):
+                commit = agents[slot].results(
+                    position, finish_time_ms=position * 1000,
+                    round_number=1)["commit"]
+            self.assertEqual(commit["state"], "finished")
+            by_slot = {r["slot"]: r for r in commit["results"]}
+            self.assertEqual(
+                (by_slot[2]["status"], by_slot[2]["position"]), ("dnf", 0))
+            self.assertEqual(by_slot[3]["position"], 3)  # reported 4 -> 3
+            self.assertEqual(by_slot[3]["reported_position"], 4)
+
+            rejoined = victim.rejoin()
+            self.assertEqual(
+                (rejoined["committed"]["status"],
+                 rejoined["committed"]["position"]), ("dnf", 0))
+            late = victim.results(4, finish_time_ms=90000, round_number=1)
+            self.assertTrue(late["late"])
+            self.assertEqual(late["commit"]["commit_id"],
+                             commit["commit_id"])
+            room = agents[0].heartbeat()["room"]
+            member = next(m for m in room["members"] if m["slot"] == 2)
+            self.assertEqual(len(member["late_results"]), 1)
+            self.assertEqual(member["late_results"][0]["reported_position"], 4)
+        finally:
+            _close_agents(agents)
+            svc.stop()
+
+    def test_two_player_disconnect_commits_abandoned_and_rejoin_sees_it(self):
+        svc, ep = self._service()
+        agents = []
+        try:
+            agents = _room_agents(ep, 2, "drop2")
+            for a in agents:
+                a.start(sel=40)
+            victim = agents[1]
+            reply = victim.disconnect("link-down")
+            commit = reply["commit"]
+            self.assertIsNotNone(commit)
+            self.assertEqual(commit["state"], "abandoned")
+            self.assertTrue(commit["exactly_once"])
+            # The survivor's later result is late; both rows stay dnf.
+            late = agents[0].results(1, finish_time_ms=5000, round_number=1)
+            self.assertTrue(late["late"])
+            self.assertEqual(late["commit"]["commit_id"],
+                             commit["commit_id"])
+            by_slot = {r["slot"]: r for r in commit["results"]}
+            self.assertEqual([by_slot[s]["status"] for s in (0, 1)],
+                             ["dnf", "dnf"])
+
+            rejoined = victim.rejoin()
+            self.assertEqual(victim.slot, 1)
+            self.assertEqual(rejoined["committed"]["status"], "dnf")
+            self.assertEqual(rejoined["commit"]["commit_id"],
+                             commit["commit_id"])
+            for a in agents:
+                a.requeue()
+            self.assertEqual(agents[0].heartbeat()["room"]["round"], 2)
+        finally:
+            _close_agents(agents)
+            svc.stop()
+
+    def test_heartbeat_auto_rejoins_a_dropped_member_same_slot(self):
+        svc, ep = self._service()
+        agents = []
+        try:
+            agents = _room_agents(ep, 4, "drop-hb")
+            for a in agents:
+                a.start(sel=40)
+            victim = agents[1]
+            slot_before = victim.slot
+            victim.disconnect("link-down")
+            reply = victim.heartbeat()
+            self.assertTrue(reply["rejoined"])
+            self.assertEqual(victim.slot, slot_before)
+            self.assertIsNotNone(victim.last_rejoin)
+            member = next(m for m in victim.room["members"]
+                          if m["slot"] == slot_before)
+            self.assertFalse(member["disconnected"])
+            self.assertEqual(member["rejoin_count"], 1)
+        finally:
+            _close_agents(agents)
+            svc.stop()
+
+    def test_relay_survivors_keep_replicating_after_member_bye(self):
+        svc, ep = self._service()
+        agents = []
+        socks = []
+        try:
+            agents = _room_agents(ep, 4, "drop-relay")
+            room_id = int(agents[0].room_id, 16)
+            key = bytes.fromhex(agents[0].you["relay"]["key"])
+            for _ in range(4):
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.bind(("127.0.0.1", 0))
+                s.settimeout(2.0)
+                s.sendto(TunnelCodec.hello(room_id, key),
+                         ("127.0.0.1", ep["relay_port"]))
+                data, _ = s.recvfrom(4096)
+                _t, _r, status, _p = TunnelCodec.decode(data)
+                self.assertEqual(status, TUNNEL_OK)
+                socks.append(s)
+            # Member 3 leaves the relay; the other three keep talking.
+            socks[3].sendto(TunnelCodec.bye(room_id),
+                            ("127.0.0.1", ep["relay_port"]))
+            time.sleep(0.3)
+            relay = svc.status()["relay"]
+            room = next(r for r in relay["rooms"]
+                        if r["room_id"] == room_id)
+            self.assertEqual(len(room["members"]), 3)
+            for i, s in enumerate(socks[:3]):
+                frame = b"\x0f\x00\x1f" + bytes([i]) * 28
+                s.sendto(TunnelCodec.data(room_id, i + 1, frame),
+                         ("127.0.0.1", ep["relay_port"]))
+            received = 0
+            for s in socks[:3]:
+                for _ in range(2):
+                    data, _ = s.recvfrom(4096)
+                    ttype, got_room, _seq, payload = TunnelCodec.decode(data)
+                    if ttype == TUNNEL_TYPE_DATA and got_room == room_id \
+                            and payload:
+                        received += 1
+            self.assertEqual(received, 3 * 2)
+            socks[3].settimeout(0.3)
+            with self.assertRaises(socket.timeout):
+                socks[3].recvfrom(4096)
+        finally:
+            for s in socks:
+                s.close()
+            _close_agents(agents)
+            svc.stop()
+
+    def test_ttl_expiry_marks_member_and_survivors_commit(self):
+        now = [1000.0]
+        auth = RoomAuthority(clock=lambda: now[0], member_ttl=45.0)
+        peers = []
+        for i in range(4):
+            peer_id, secret = peer_identity(f"ttl-{i}")
+            auth.register_peer(peer_id, secret, f"T{i}")
+            peers.append((peer_id, secret))
+            auth.queue(peer_id, secret, mode="world", capacity=4,
+                       display_name=f"T{i}")
+        room_id = auth.room_for_peer(peers[0][0]).room_id
+        for peer_id, secret in peers:
+            auth.start(peer_id, secret, "%08x" % room_id, sel=40)
+        # Survivors stay fresh; slot 3 goes silent.
+        now[0] += 40.0
+        for peer_id, secret in peers[:3]:
+            auth.heartbeat(peer_id, secret, "%08x" % room_id)
+        now[0] += 6.0  # slot 3 silent 46 s > TTL; survivors silent 6 s
+        reply = auth.heartbeat(peers[0][0], peers[0][1],
+                               "%08x" % room_id)
+        member = next(m for m in reply["room"]["members"] if m["slot"] == 3)
+        self.assertTrue(member["disconnected"])
+        commit = None
+        for slot, (peer_id, secret) in enumerate(peers[:3]):
+            commit = auth.results(peer_id, secret, "%08x" % room_id,
+                                  slot + 1, (slot + 1) * 1000, 1)["commit"]
+        self.assertEqual(commit["state"], "finished")
+        by_slot = {r["slot"]: r for r in commit["results"]}
+        self.assertEqual(by_slot[3]["status"], "dnf")
+        self.assertEqual([by_slot[s]["position"] for s in range(3)],
+                         [1, 2, 3])
+
+
+class OnlineSessionDisconnectTests(unittest.TestCase):
+    def test_session_disconnect_suppresses_auto_rejoin_until_rejoin(self):
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        sessions = []
+        procs = []
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                for i in range(4):
+                    root = os.path.join(d, f"seat{i}")
+                    game, saves_f, saves_g, ini = _session_tree(root)
+                    cfg = world.WorldConfig(
+                        enabled=True, service="0", host="127.0.0.1",
+                        control_port=ep["control_port"],
+                        relay_port=ep["relay_port"], peer_seed=f"sess-drop-{i}",
+                        capacity=4, display_name=f"D{i}", queue_timeout=5,
+                        heartbeat_seconds=0.2, netns=False)
+                    sessions.append(world.OnlineSession(
+                        cfg, game_dir=game, saves_f=saves_f, saves_g=saves_g,
+                        ini_path=ini))
+                threads = [threading.Thread(target=s.enter) for s in sessions]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=8)
+                sessions.sort(key=lambda s: s.agent.slot)
+                for s in sessions:
+                    procs.append(s.spawn(
+                        [sys.executable, "-c", "import time; time.sleep(30)"],
+                        paths_env(), sessions[0]._paths["game_dir"] or d))
+                for s in sessions:
+                    s.race_start(sel=40)
+
+                victim = sessions[3]
+                victim.disconnect("link-down")
+                self.assertTrue(victim.snapshot()["intentional_disconnect"])
+                time.sleep(0.9)  # several heartbeats: must NOT auto-rejoin
+                room = sessions[0].agent.heartbeat()["room"]
+                member = next(m for m in room["members"] if m["slot"] == 3)
+                self.assertTrue(member["disconnected"])
+
+                commit = None
+                for slot, s in enumerate(sessions[:3]):
+                    commit = s.submit_result(
+                        slot + 1, finish_time_ms=(slot + 1) * 1000,
+                        round_number=1)["commit"]
+                self.assertEqual(commit["state"], "finished")
+                self.assertEqual({r["slot"]: r["status"]
+                                  for r in commit["results"]}[3], "dnf")
+
+                rejoined = victim.rejoin()
+                self.assertEqual(victim.agent.slot, 3)
+                self.assertEqual(rejoined["committed"]["status"], "dnf")
+                self.assertFalse(
+                    victim.snapshot()["intentional_disconnect"])
+                late = victim.submit_result(4, finish_time_ms=9000,
+                                            round_number=1)
+                self.assertTrue(late["late"])
+                self.assertEqual(late["commit"]["commit_id"],
+                                 commit["commit_id"])
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=5)
+                    except Exception:
+                        p.kill()
+            for s in sessions:
+                s.close()
+            svc.stop()
+
+
+class LanSeatTests(unittest.TestCase):
+    """E3: direct-LAN seat preparation gives unique Cabinet IDs 0..N-1."""
+
+    def _seat_tree(self, root):
+        game, saves_f, saves_g, ini = _session_tree(root)
+        os.makedirs(os.path.join(saves_f, "TestMode"), exist_ok=True)
+        record = tm.Record.factory()
+        record.set("credits", 7)
+        tm.safe_write(record, os.path.join(saves_f, "TestMode",
+                                           "testmode_100.bin"))
+        return root
+
+    def test_lan_plan_unique_cabinet_ids_ips_and_macs(self):
+        for capacity in (2, 4):
+            plan = world.lan_seat_plan(capacity, 7)
+            self.assertEqual([p["cabinet_id"] for p in plan],
+                             list(range(capacity)))
+            self.assertEqual([p["pcb_id"] for p in plan],
+                             list(range(1, capacity + 1)))
+            self.assertEqual([p["ip"] for p in plan],
+                             [world.seat_ip(i) for i in range(capacity)])
+            self.assertEqual(len({p["mac"] for p in plan}), capacity)
+            self.assertEqual(len({p["peer_seed"] for p in plan}), capacity)
+            self.assertTrue(all(p["group"] == 7 for p in plan))
+        with self.assertRaises(world.WorldError):
+            world.lan_seat_plan(3, 0)
+        with self.assertRaises(world.WorldError):
+            world.lan_seat_plan(4, 256)
+
+    def test_prepare_and_verify_four_seats_roundtrip(self):
+        with tempfile.TemporaryDirectory() as d:
+            dirs = [self._seat_tree(os.path.join(d, f"seat{i}"))
+                    for i in range(4)]
+            result = world.prepare_lan_seats(dirs, group=7)
+            self.assertEqual(result["group"], 7)
+            self.assertEqual(result["capacity"], 4)
+            verified = result["verified"]
+            self.assertEqual([s["cabinet_id"] for s in verified["seats"]],
+                             [0, 1, 2, 3])
+            self.assertEqual([s["identity"]["ini_ip"]
+                              for s in verified["seats"]],
+                             [world.seat_ip(i) for i in range(4)])
+            for slot, seat_dir in enumerate(dirs):
+                rec = tm.Record.from_file(os.path.join(
+                    seat_dir, "saves", "F", "TestMode", "testmode_100.bin"))
+                self.assertEqual(rec.get("cabinet_id"), slot)
+                self.assertEqual(rec.get("lan_group"), 7)
+                self.assertEqual(rec.get("credits"), 7)  # preserved
+                ini_path = os.path.join(seat_dir, "game", "mkdxhook.ini")
+                cfg = world.read_config(ini_path)
+                self.assertEqual(cfg.capacity, 4)
+                self.assertEqual(cfg.mode, "lan")
+                self.assertEqual(cfg.peer_seed, f"arcadegdx-lan-slot{slot}")
+            # Verify alone (read-only) agrees; wrong expected group fails.
+            self.assertTrue(world.verify_lan_seats(dirs, group=7)["ok"])
+            with self.assertRaises(world.WorldError):
+                world.verify_lan_seats(dirs, group=8)
+
+    def test_prepare_two_seats_and_refusals(self):
+        with tempfile.TemporaryDirectory() as d:
+            dirs = [self._seat_tree(os.path.join(d, f"seat{i}"))
+                    for i in range(2)]
+            result = world.prepare_lan_seats(dirs, group=0)
+            self.assertEqual(result["capacity"], 2)
+            with self.assertRaises(world.WorldError) as caught:
+                world.prepare_lan_seats([dirs[0], dirs[0]], group=0)
+            self.assertIn("duplicate seat data folder",
+                          str(caught.exception))
+            three = dirs + [self._seat_tree(os.path.join(d, "seatX"))]
+            with self.assertRaises(world.WorldError):
+                world.prepare_lan_seats(three, group=0)
+            with self.assertRaises(world.WorldError):
+                world.prepare_lan_seats(dirs, group=256)
+
+    def test_verify_detects_duplicate_cabinet_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            dirs = [self._seat_tree(os.path.join(d, f"seat{i}"))
+                    for i in range(2)]
+            world.prepare_lan_seats(dirs, group=3)
+            # Operator copies seat 1's records over seat 2's: both Cabinet ID 0.
+            for drive in ("F", "G"):
+                tdir = os.path.join(dirs[1], "saves", drive, "TestMode")
+                for name in os.listdir(tdir):
+                    if name.startswith("testmode_") and name.endswith(".bin"):
+                        path = os.path.join(tdir, name)
+                        rec = tm.Record.from_file(path)
+                        rec.set("cabinet_id", 0)
+                        tm.safe_write(rec, path)
+            with self.assertRaises(world.WorldError) as caught:
+                world.verify_lan_seats(dirs, group=3)
+            self.assertIn("Cabinet ID 0", str(caught.exception))
 
 
 class OnlineSessionTests(unittest.TestCase):

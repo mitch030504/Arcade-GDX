@@ -201,6 +201,14 @@ def play(lang=None, extra=()):
         else:
             p = subprocess.Popen(cmd, cwd=paths.GAME, env=env)
         p.wait()
+        if online is not None:
+            snap = online.snapshot()
+            commit = snap.get("commit") or {}
+            print(f"[online] exit: commit={commit.get('commit_id') or '-'} "
+                  f"state={commit.get('state') or '-'} "
+                  f"connected={snap.get('connected_slots')} "
+                  f"disconnected={snap.get('disconnected_slots')}",
+                  flush=True)
         if not paths.WINDOWS:
             try:
                 plat.run_quiet(["wineserver", "-w"], env=paths.wine_env(), timeout=20)

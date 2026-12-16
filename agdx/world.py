@@ -8,7 +8,17 @@ This is the smallest real online plane for the fork:
   ``agdx/world_gn.py`` from the main project's ``services/mkdx_auth/gn.py``.
 * ``SeatAgent`` queues this cabinet for a 2/4 player room, learns the room's
   LAN group, slot (0..3) and virtual address (192.168.112.11..14), and keeps
-  the room alive with heartbeats while the game runs.
+  the room alive with heartbeats while the game runs.  It also exposes the
+  round lifecycle the authority already implements: ``start`` (race began),
+  ``results``/``requeue`` (exactly-once commit), ``disconnect`` (mark this
+  member dropped; the survivors continue) and ``rejoin`` (same room/slot,
+  with the committed result).  A heartbeat that finds this member marked
+  disconnected rejoins automatically.
+* ``prepare_lan_seats``/``verify_lan_seats`` (``run.py online lan-prepare`` /
+  ``lan-verify``) prepare 2 or 4 already-built seat installs for a *direct*
+  LAN without an authority: unique Cabinet IDs 0..N-1, one LAN group, unique
+  seat IPs/MACs, and matching ``NetConfig.csv``/INI, verified by reading the
+  files back.
 * ``prepare_seat_paths`` writes the seat's group/slot into the fork's
   ``testmode_*.bin`` records and ``NetConfig.csv``, and its IP into
   ``mkdxhook.ini`` (plus ``MKDX_NETWORK_IP`` env) before launch.
@@ -429,6 +439,8 @@ class SeatAgent:
         self.slot = config.capacity  # replaced on join
         self.group = -1
         self.room_id = ""
+        self.commit: Optional[dict[str, Any]] = None
+        self.last_rejoin: dict[str, Any] = {}
 
     def register(self) -> dict[str, Any]:
         seed = self.config.peer_seed or default_peer_seed()
@@ -462,6 +474,17 @@ class SeatAgent:
         self.group = int(you["group"])
         self.room_id = str(you["room_id"])
 
+    def _apply_reply(self, reply: dict[str, Any]) -> None:
+        """Fold an authority reply into the cached room/you/commit views."""
+        if reply.get("room"):
+            self.room = reply["room"]
+        if reply.get("you"):
+            self.you = reply["you"]
+            if self.you.get("room_id"):
+                self._apply_identity()
+        if "commit" in reply:
+            self.commit = reply["commit"]
+
     def _member_empty(self) -> bool:
         """True when the authority snapshot says this peer is disconnected."""
         if not self.room_id:
@@ -472,14 +495,69 @@ class SeatAgent:
         return False
 
     def rejoin(self) -> dict[str, Any]:
+        """Re-admit a dropped member to the same room and slot.
+
+        The reply carries the round's commit (if any) and this member's own
+        committed row (``dnf`` when it never reported); rejoining never
+        rewrites that commit.  The reply is kept in ``last_rejoin`` so a
+        caller that rejoins implicitly (heartbeat) can reconcile afterwards.
+        """
         reply = self.client.request(
             "rejoin", peer_id=self.peer_id, secret=self.secret,
             room_id=self.room_id, slot=self.slot, voice_port=0)
-        if reply.get("room"):
-            self.room = reply["room"]
-        if reply.get("you"):
-            self.you = reply["you"]
-            self._apply_identity()
+        self.last_rejoin = reply
+        self._apply_reply(reply)
+        return reply
+
+    # -- round lifecycle (E4: disconnect tolerance + exactly-once commit) --
+
+    def start(self, sel: int = -1) -> dict[str, Any]:
+        """Mark the room's round started (the guest's matching scene did)."""
+        reply = self.client.request(
+            "start", peer_id=self.peer_id, secret=self.secret,
+            room_id=self.room_id, sel=sel)
+        self._apply_reply(reply)
+        return reply
+
+    def results(self, position: int, finish_time_ms: int = 0,
+                round_number: Optional[int] = None) -> dict[str, Any]:
+        """Report this member's position for the round (idempotent).
+
+        The round commits exactly once, when every still-connected member
+        has reported.  A result submitted after the commit (e.g. by a member
+        that rejoined late) is acknowledged as ``late`` and never rewrites
+        the commit; replaying the same position returns the same commit.
+        """
+        fields: dict[str, Any] = {"position": int(position),
+                                  "finish_time_ms": int(finish_time_ms)}
+        if round_number is not None:
+            fields["round"] = int(round_number)
+        reply = self.client.request(
+            "results", peer_id=self.peer_id, secret=self.secret,
+            room_id=self.room_id, **fields)
+        self._apply_reply(reply)
+        return reply
+
+    def requeue(self) -> dict[str, Any]:
+        """Ready the room for the next round; all connected members must ask."""
+        reply = self.client.request(
+            "requeue", peer_id=self.peer_id, secret=self.secret,
+            room_id=self.room_id)
+        self._apply_reply(reply)
+        return reply
+
+    def disconnect(self, reason: str = "link-down") -> dict[str, Any]:
+        """Mark this member disconnected.  The survivors continue the race.
+
+        The authority excludes the member from the expected result set: in a
+        4-cabinet race the other three finish and commit; with only one
+        cabinet left the round commits as ``abandoned`` so a later rejoin
+        sees the same record.  Idempotent.  Use ``rejoin`` to return.
+        """
+        reply = self.client.request(
+            "disconnect", peer_id=self.peer_id, secret=self.secret,
+            room_id=self.room_id, reason=reason)
+        self._apply_reply(reply)
         return reply
 
     def _ensure_connected(self) -> None:
@@ -524,16 +602,12 @@ class SeatAgent:
                 room_id=self.room_id, sel=sel, sub=sub)
         except GnError as exc:
             if exc.code == "disconnected" and self.room_id:
-                self.rejoin()
+                rejoined = self.rejoin()
                 return {"ok": True, "rejoined": True, "room": self.room,
-                        "you": self.you}
+                        "you": self.you, "commit": self.commit,
+                        "committed": rejoined.get("committed")}
             raise
-        if reply.get("room"):
-            self.room = reply["room"]
-        if reply.get("you"):
-            self.you = reply["you"]
-            if self.you.get("room_id"):
-                self._apply_identity()
+        self._apply_reply(reply)
         return reply
 
     def leave(self) -> None:
@@ -590,8 +664,18 @@ def _atomic_write(path: str, data: bytes) -> None:
         raise
 
 
+def _check_group_slot(group: int, slot: int) -> None:
+    # The guest's discovery group is one byte and cabinet/slot ids are 0..3;
+    # writing anything wider would silently produce a seat no peer can match.
+    if not 0 <= int(group) <= 255:
+        raise WorldError(f"LAN group must be 0..255 (got {group})")
+    if not 0 <= int(slot) < 4:
+        raise WorldError(f"seat slot must be 0..3 (got {slot})")
+
+
 def patch_netconfig(path: str, group: int, slot: int) -> None:
     """Write NET_GROUP/NET_PCB_ID and LAN flags into the guest's NetConfig.csv."""
+    _check_group_slot(group, slot)
     path = os.path.abspath(path)
     if not os.path.isfile(path):
         raise WorldError(
@@ -702,6 +786,7 @@ def prepare_seat_paths(group: int, slot: int, *, game_dir: str | None = None,
                        saves_f: str | None = None, saves_g: str | None = None,
                        ini_path: str | None = None) -> dict[str, Any]:
     """Apply the seat's group/slot/IP to the fork's guest data before launch."""
+    _check_group_slot(group, slot)
     game = game_dir or paths.GAME
     f_dir = saves_f or paths.SAVES_F
     g_dir = saves_g or paths.SAVES_G
@@ -724,6 +809,223 @@ def prepare_seat_paths(group: int, slot: int, *, game_dir: str | None = None,
         "ini": ini if os.path.isfile(ini) else None,
         "env": {"MKDX_NETWORK_IP": ip, "MKDX_NETWORK_GATEWAY": GN_GATEWAY},
     }
+
+
+# ---------------------------------------------------------------------------
+# direct LAN seats (2-4 cabinets, unique Cabinet IDs, no authority needed)
+# ---------------------------------------------------------------------------
+
+def lan_seat_plan(capacity: int, group: int) -> list[dict[str, Any]]:
+    """Deterministic identity plan for a direct-LAN set of cabinets.
+
+    Each seat gets a unique Cabinet ID (the 0-based slot), ``NET_PCB_ID`` is
+    slot+1, all seats share one LAN group, and IPs/MACs follow ``seat_ip``/
+    ``seat_mac``.  Direct LAN means the guests find each other by their own
+    discovery broadcast on a shared L2 segment; these identities are what
+    keeps two cabinets from announcing the same slot.
+    """
+    capacity = int(capacity)
+    if capacity not in (2, 4):
+        raise WorldError(f"LAN capacity must be 2 or 4 (got {capacity})")
+    if not 0 <= int(group) <= 255:
+        raise WorldError(f"LAN group must be 0..255 (got {group})")
+    return [
+        {
+            "slot": slot,
+            "cabinet_id": slot,
+            "pcb_id": slot + 1,
+            "group": int(group),
+            "ip": seat_ip(slot),
+            "mac": seat_mac(slot),
+            "peer_seed": f"arcadegdx-lan-slot{slot}",
+        }
+        for slot in range(capacity)
+    ]
+
+
+def _seat_data_paths(data_dir: str) -> dict[str, str]:
+    """The paths inside one seat's data folder (see ``agdx.paths``)."""
+    data = os.path.abspath(os.path.expanduser(data_dir))
+    game = os.path.join(data, "game")
+    return {
+        "data_dir": data,
+        "game_dir": game,
+        "saves_f": os.path.join(data, "saves", "F"),
+        "saves_g": os.path.join(data, "saves", "G"),
+        "ini_path": os.path.join(game, "mkdxhook.ini"),
+    }
+
+
+def _read_netconfig(path: str) -> dict[str, str]:
+    values: dict[str, str] = {}
+    text = Path(path).read_bytes().decode("latin-1")
+    for line in text.splitlines():
+        fields = line.split(",")
+        if len(fields) >= 2 and fields[0].strip():
+            values[fields[0].strip()] = fields[1].strip()
+    return values
+
+
+def read_seat_identity(game_dir: str, saves_dirs: list[str],
+                       ini_path: str) -> dict[str, Any]:
+    """Read back one seat's Cabinet ID/group/IP from its files (no writes).
+
+    Every valid Test Mode record in both saves folders must agree; a seat
+    with no valid record, or records that disagree, is a ``WorldError``.
+    """
+    from . import testmode as tm
+
+    netconfig = _read_netconfig(
+        os.path.join(game_dir, "Data", "System", "Config", "NetConfig.csv"))
+    identities: set[tuple[int, int]] = set()
+    for directory in saves_dirs:
+        for row in tm.candidates(os.path.abspath(directory)):
+            if row.size == tm.SIZE and row.crc_ok:
+                rec = tm.Record.from_file(row.path)
+                identities.add((int(rec.get("cabinet_id")),
+                                int(rec.get("lan_group"))))
+    if not identities:
+        raise WorldError(
+            f"{game_dir}: no valid testmode record in "
+            + ", ".join(saves_dirs) + "; build/play the seat once first, "
+            "or run lan-prepare on a built seat")
+    if len(identities) != 1:
+        raise WorldError(
+            f"{game_dir}: testmode records disagree on "
+            f"(cabinet_id, lan_group): {sorted(identities)}")
+    cabinet_id, lan_group = next(iter(identities))
+    ini_ip: Optional[str] = None
+    if os.path.isfile(ini_path):
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.optionxform = str
+        try:
+            cp.read(ini_path, encoding="utf-8")
+        except (UnicodeDecodeError, configparser.Error):
+            cp = configparser.ConfigParser(interpolation=None, strict=False)
+            cp.optionxform = str
+            cp.read(ini_path, encoding="latin-1")
+        ini_ip = str(cp.get("Network", "IP", fallback="")).strip() or None
+    return {
+        "cabinet_id": cabinet_id,
+        "lan_group": lan_group,
+        "net_group": netconfig.get("NET_GROUP"),
+        "net_pcb_id": netconfig.get("NET_PCB_ID"),
+        "net_use_lan": netconfig.get("NET_USE_LAN"),
+        "ini_ip": ini_ip,
+    }
+
+
+def verify_lan_seats(seat_data_dirs: list[str],
+                     group: Optional[int] = None) -> dict[str, Any]:
+    """Verify a 2/4-seat LAN set: unique Cabinet IDs, one group, right IPs.
+
+    Raises ``WorldError`` naming the first problem (duplicate Cabinet ID,
+    wrong group, missing record, ...).  Seat order defines slot order:
+    seat *i* must carry Cabinet ID *i*.
+    """
+    plan = lan_seat_plan(
+        len(seat_data_dirs),
+        0 if group is None else int(group))
+    seen_dirs: set[str] = set()
+    seats: list[dict[str, Any]] = []
+    cabinet_ids: list[int] = []
+    for seat_plan, data_dir in zip(plan, seat_data_dirs):
+        paths_for_seat = _seat_data_paths(data_dir)
+        if paths_for_seat["data_dir"] in seen_dirs:
+            raise WorldError(
+                f"duplicate seat data folder: {paths_for_seat['data_dir']}; "
+                "each cabinet needs its own --data folder")
+        seen_dirs.add(paths_for_seat["data_dir"])
+        identity = read_seat_identity(
+            paths_for_seat["game_dir"],
+            [os.path.join(paths_for_seat["saves_f"], "TestMode"),
+             os.path.join(paths_for_seat["saves_g"], "TestMode")],
+            paths_for_seat["ini_path"])
+        slot = seat_plan["slot"]
+        problems: list[str] = []
+        if identity["cabinet_id"] != slot:
+            problems.append(
+                f"Cabinet ID {identity['cabinet_id']} != seat slot {slot}")
+        if group is not None and identity["lan_group"] != int(group):
+            problems.append(
+                f"record LAN group {identity['lan_group']} != {group}")
+        if identity["net_group"] != str(identity["lan_group"]):
+            problems.append(
+                f"NetConfig NET_GROUP {identity['net_group']!r} != record "
+                f"group {identity['lan_group']}")
+        if identity["net_pcb_id"] != str(slot + 1):
+            problems.append(
+                f"NetConfig NET_PCB_ID {identity['net_pcb_id']!r} != {slot + 1}")
+        if (identity["net_use_lan"] or "").upper() != "TRUE":
+            problems.append(
+                f"NetConfig NET_USE_LAN {identity['net_use_lan']!r} != TRUE")
+        if identity["ini_ip"] != seat_ip(slot):
+            problems.append(
+                f"[Network] IP {identity['ini_ip']!r} != {seat_ip(slot)}")
+        if problems:
+            raise WorldError(
+                f"{paths_for_seat['data_dir']}: " + "; ".join(problems)
+                + "; re-run: python3 run.py online lan-prepare")
+        cabinet_ids.append(identity["cabinet_id"])
+        seats.append({**seat_plan, "group": identity["lan_group"],
+                      "data_dir": paths_for_seat["data_dir"],
+                      "identity": identity})
+    if len(set(cabinet_ids)) != len(cabinet_ids):
+        raise WorldError(
+            f"duplicate Cabinet IDs across seats: {cabinet_ids}; each "
+            "cabinet needs a unique Cabinet ID (Test Mode Game page)")
+    groups = {seat["group"] for seat in seats}
+    if len(groups) != 1:
+        raise WorldError(
+            f"seats disagree on LAN group: {sorted(groups)}; all cabinets "
+            "of one LAN set must share one group")
+    return {"ok": True, "group": next(iter(groups)),
+            "capacity": len(seats), "seats": seats}
+
+
+def prepare_lan_seats(seat_data_dirs: list[str],
+                      group: int = 0) -> dict[str, Any]:
+    """Prepare 2 or 4 built seat installs for direct LAN play.
+
+    Seat *i* (in the order given) becomes Cabinet ID *i* in LAN group
+    ``group``: its Test Mode records, ``NetConfig.csv`` and INI network
+    identity are rewritten via :func:`prepare_seat_paths`, and its INI gets
+    a stable per-slot ``WorldPeerSeed`` plus ``WorldMode = lan`` /
+    ``WorldCapacity``.  ``OnlineMatching`` is left as-is (direct LAN play
+    does not need the authority; flip it on for the rendezvous/relay shape,
+    where the authority reassigns group/slot at every launch anyway).
+    Distinct data folders are required: two seats pointing at one install
+    would silently share one Cabinet ID.  The set is verified by reading
+    every file back (:func:`verify_lan_seats`) before returning.
+    """
+    plan = lan_seat_plan(len(seat_data_dirs), group)
+    seen: set[str] = set()
+    prepared: list[dict[str, Any]] = []
+    for seat_plan, data_dir in zip(plan, seat_data_dirs):
+        item = _seat_data_paths(data_dir)
+        if item["data_dir"] in seen:
+            raise WorldError(
+                f"duplicate seat data folder: {item['data_dir']}; each "
+                "cabinet needs its own --data folder")
+        seen.add(item["data_dir"])
+        if not os.path.isfile(item["ini_path"]):
+            raise WorldError(
+                f"{item['ini_path']} not found; build this seat first "
+                "(Arcade GDX Build, or python3 run.py --prepare --data ...)")
+        info = prepare_seat_paths(
+            int(group), seat_plan["slot"], game_dir=item["game_dir"],
+            saves_f=item["saves_f"], saves_g=item["saves_g"],
+            ini_path=item["ini_path"])
+        set_ini_option(item["ini_path"], "Network", "WorldPeerSeed",
+                       seat_plan["peer_seed"])
+        set_ini_option(item["ini_path"], "Network", "WorldMode", "lan")
+        set_ini_option(item["ini_path"], "Network", "WorldCapacity",
+                       str(len(plan)))
+        prepared.append({**item, "slot": seat_plan["slot"],
+                         "prepare": info})
+    verified = verify_lan_seats(seat_data_dirs, group=int(group))
+    return {"group": int(group), "capacity": len(plan),
+            "seats": prepared, "verified": verified}
 
 
 # ---------------------------------------------------------------------------
@@ -761,6 +1063,7 @@ class RelayBridge:
         self._sock.bind(("0.0.0.0", 0))
         self._sock.setblocking(False)
         self._stop = threading.Event()
+        self._paused = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.slot = -1
         self.tag = 0
@@ -851,6 +1154,12 @@ class RelayBridge:
         except OSError:
             pass
         while not self._stop.is_set():
+            if self._paused.is_set():
+                # Link-down (E4): forward nothing in either direction.  The
+                # guest process stays alive; TAP-queued frames may drop in
+                # the kernel exactly as on a pulled cable.
+                time.sleep(POLL_SECONDS)
+                continue
             try:
                 readable, _, _ = select.select(
                     [self.tap_fd, self._sock], [], [], POLL_SECONDS)
@@ -861,6 +1170,20 @@ class RelayBridge:
                     self._drain_tap()
                 else:
                     self._drain_relay()
+
+    def pause(self) -> None:
+        """Stop forwarding (simulated link drop) without closing anything."""
+        self._paused.set()
+
+    def resume(self) -> None:
+        """Resume forwarding after :meth:`pause`, re-helloing to the relay.
+
+        The relay may have reclaimed a long-silent slot; the hello either
+        returns this address's slot or assigns a free one.  Raises
+        ``WorldError`` when the relay does not answer.
+        """
+        self.hello()
+        self._paused.clear()
 
     def _drain_tap(self) -> None:
         while True:
@@ -955,6 +1278,7 @@ class RelayBridge:
             "session_in": {f"0x{t:02x}": n for t, n in sorted(self.session_in.items())},
             "session_out": {f"0x{t:02x}": n for t, n in sorted(self.session_out.items())},
             "peer_slots": sorted(self.peer_slots),
+            "paused": self._paused.is_set(),
             "rtt_ms": {
                 "samples": len(samples),
                 "min": min(samples) if samples else None,
@@ -1215,6 +1539,9 @@ class OnlineSession:
         self.last_error = ""
         self._paths = {"game_dir": game_dir, "saves_f": saves_f,
                        "saves_g": saves_g, "ini_path": ini_path}
+        # Set by disconnect(): the heartbeat thread must not auto-rejoin a
+        # member the operator/game deliberately dropped.
+        self._intentional_disconnect = False
 
     def enter(self) -> dict[str, Any]:
         ep = self.service.start()
@@ -1251,12 +1578,20 @@ class OnlineSession:
         def loop() -> None:
             interval = max(0.2, float(self.config.heartbeat_seconds))
             while not self._stop.wait(interval):
+                if self._intentional_disconnect:
+                    continue
                 try:
                     self.agent.heartbeat()
                 except GnError as exc:
                     self.last_error = f"{exc.code}: {exc.message}"
-                    if exc.code in ("no_room", "not_a_member", "disconnected",
-                                    "unknown_peer", "timeout"):
+                    if exc.code in ("timeout", "disconnected"):
+                        # Transient: SeatAgent.heartbeat already tried to
+                        # rejoin a dropped member; keep beating so a later
+                        # poll rejoins instead of letting the authority
+                        # expire this seat while the game is still running.
+                        continue
+                    if exc.code in ("no_room", "not_a_member",
+                                    "unknown_peer", "room_closed"):
                         break
                 except Exception as exc:  # noqa: BLE001 - keep game alive
                     self.last_error = str(exc)
@@ -1329,13 +1664,62 @@ class OnlineSession:
             self.close()
             raise
 
+    # -- round lifecycle wrappers (E4) ------------------------------------
+    # The guest process keeps running through all of these; only the host
+    # planes move.  Results are agent-reported: the Wine lane has no guest
+    # finish signal yet, so play.py does not submit results automatically.
+
+    def race_start(self, sel: int = -1) -> dict[str, Any]:
+        return self.agent.start(sel=sel)
+
+    def submit_result(self, position: int, finish_time_ms: int = 0,
+                      round_number: Optional[int] = None) -> dict[str, Any]:
+        """Report this seat's position; commits exactly once (see SeatAgent)."""
+        return self.agent.results(position, finish_time_ms=finish_time_ms,
+                                  round_number=round_number)
+
+    def requeue(self) -> dict[str, Any]:
+        return self.agent.requeue()
+
+    def disconnect(self, reason: str = "link-down") -> dict[str, Any]:
+        """Drop this seat: survivors continue, this seat can rejoin later.
+
+        Pauses the relay bridge (link-down) and suppresses heartbeat
+        auto-rejoin until :meth:`rejoin`.  The guest process is untouched.
+        """
+        self._intentional_disconnect = True
+        try:
+            return self.agent.disconnect(reason)
+        finally:
+            if self.bridge is not None:
+                self.bridge.pause()
+
+    def rejoin(self) -> dict[str, Any]:
+        """Re-admit this seat to the same room/slot and resume its bridge."""
+        reply = self.agent.rejoin()
+        self._intentional_disconnect = False
+        if self.bridge is not None:
+            try:
+                self.bridge.resume()
+            except Exception as exc:  # noqa: BLE001 - authority rejoined already
+                self.last_error = f"bridge resume: {exc}"
+        return reply
+
     def snapshot(self) -> dict[str, Any]:
+        members = self.agent.room.get("members", []) if self.agent.room else []
         return {
             "info": self.info,
             "prepare": self.prepare_info,
             "bridge": self.bridge.snapshot() if self.bridge else None,
             "endpoint": self.service.endpoint,
             "last_error": self.last_error,
+            "commit": self.agent.commit,
+            "last_rejoin": self.agent.last_rejoin or None,
+            "intentional_disconnect": self._intentional_disconnect,
+            "connected_slots": [m.get("slot") for m in members
+                                if not m.get("disconnected")],
+            "disconnected_slots": [m.get("slot") for m in members
+                                   if m.get("disconnected")],
         }
 
     def close(self) -> None:
@@ -1442,9 +1826,40 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_status.add_argument("--host", default="")
     p_status.add_argument("--port", type=int, default=0)
     sub.add_parser("doctor", help="check the Linux seat network helper")
+    p_lan = sub.add_parser(
+        "lan-prepare",
+        help="prepare 2 or 4 built seat installs for direct LAN play "
+             "(unique Cabinet IDs, one group; seat order = Cabinet ID order)")
+    p_lan.add_argument("--group", type=int, default=0,
+                       help="shared LAN group 0..255 (default 0)")
+    p_lan.add_argument("--seat-data", action="append", required=True,
+                       metavar="DIR",
+                       help="one cabinet's data folder; repeat 2 or 4 times")
+    p_verify = sub.add_parser(
+        "lan-verify",
+        help="verify a 2/4-seat LAN set's Cabinet IDs/group/IPs (read-only)")
+    p_verify.add_argument("--group", type=int, default=-1,
+                          help="expected shared group (default: any, must agree)")
+    p_verify.add_argument("--seat-data", action="append", required=True,
+                          metavar="DIR",
+                          help="one cabinet's data folder; repeat 2 or 4 times")
     args = ap.parse_args(argv)
     if args.command == "doctor":
         print(json.dumps(_doctor(), indent=2))
+        return 0
+    if args.command in ("lan-prepare", "lan-verify"):
+        try:
+            if args.command == "lan-prepare":
+                result = prepare_lan_seats(args.seat_data, group=args.group)
+            else:
+                result = verify_lan_seats(
+                    args.seat_data,
+                    group=None if args.group < 0 else args.group)
+        except WorldError as exc:
+            print(json.dumps({"ok": False, "error": str(exc)},
+                             separators=(",", ":")))
+            return 1
+        print(json.dumps(result, indent=2, default=str))
         return 0
     if args.command == "status":
         try:

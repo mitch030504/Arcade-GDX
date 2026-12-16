@@ -48,6 +48,20 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   tests pass; live 4-cabinet Wine validation is still pending.
 - **Tests**: `tests/test_world.py` covers options, seat file preparation, embedded service
   reuse/locking, 4-seat room + relay replication and a 4-netns TAP discovery/session mesh.
+- **Disconnect tolerance (E4)**: a cabinet that drops mid-race is marked disconnected and
+  the survivors keep racing — 4 cabinets commit with three results (a dropped member that
+  already reported keeps its finish, otherwise it is `dnf`), 2 cabinets commit the round as
+  `abandoned`. The dropped seat rejoins the same room/slot (its heartbeat does this
+  automatically) and receives the round's exactly-once commit; late results are kept but
+  never rewrite it, and replays return the same commit id. `OnlineSession.disconnect()` /
+  `rejoin()` pause and resume the relay bridge. Results are agent-reported (no
+  guest-finish signal in the Wine lane yet); live multi-cabinet validation is still pending.
+- **Direct LAN seat preparation (E3)**: `python3 run.py online lan-prepare --group N
+  --seat-data DIR ...` (2 or 4 seats) assigns unique Cabinet IDs 0..N-1 with one shared LAN
+  group across Test Mode records, `NetConfig.csv` and the INI (seat IPs/MACs, per-slot peer
+  seed), then verifies by reading back; `lan-verify` re-checks read-only and fails on
+  duplicate Cabinet IDs. Direct LAN needs each seat IP on its NIC and UDP 20199/20100 open
+  between cabinets; `OnlineMatching` stays off for this shape.
 
 ### Video: configurable render/back-buffer resolution (next release, fork)
 - **`[Video] CustomResolution`** (default `1360x768`, editable in **Controls & Banapass → Video**)

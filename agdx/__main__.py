@@ -10,7 +10,7 @@
                                           RecompLauncher passes its own)
 Internal: server, popup card|pause, english apply|revert|status.
 Test Mode record: testmode list|verify|backup|edit (operator settings, see agdx/testmode.py).
-Online matching: online serve|status|doctor (world authority/relay, see agdx/world.py).
+Online matching: online serve|status|doctor|lan-prepare|lan-verify (world authority/relay + direct LAN seats, see agdx/world.py).
 Local account identity (OnlineName, rank plate, card-save revision):
 identity show|bind|set-online-name|result|card-save|plates|login|create|
 remote-show|remote-card (see agdx/identity.py).

@@ -360,6 +360,68 @@ python3 run.py clone import mario.clone.json
 python3 run.py clone to-guest mario.clone.json   # the /avatar/getData body
 ```
 
+### LAN cabinets (2 or 4, unique Cabinet IDs)
+
+On one shared LAN segment the guests can also find each other directly — no
+authority or relay is involved at launch. What they need is a distinct
+identity per cabinet: Cabinet ID 0..3 (Test Mode Game page), one shared LAN
+group, and `NET_PCB_ID` = Cabinet ID + 1. Prepare a set of already-built
+installs in one command (seat order = Cabinet ID order, 2 or 4 seats, each
+with its own `--data` folder):
+
+```sh
+python3 run.py online lan-prepare --group 7 \
+    --seat-data /path/seat1-data --seat-data /path/seat2-data
+# four cabinets: add seat3 and seat4 the same way
+python3 run.py online lan-verify --group 7 \
+    --seat-data /path/seat1-data --seat-data /path/seat2-data   # read-only check
+```
+
+`lan-prepare` writes each seat's Test Mode records (Cabinet ID + LAN group,
+other operator settings preserved), `NetConfig.csv`
+(`NET_GROUP`/`NET_PCB_ID`/`NET_USE_LAN`), the INI seat IP
+(`192.168.112.11`–`.14`), a stable per-slot `WorldPeerSeed`, `WorldMode = lan`
+and `WorldCapacity`, then reads everything back and fails loudly on a
+duplicate Cabinet ID, a wrong group or a seat folder used twice. For direct
+play keep `OnlineMatching = 0` (the tool leaves it as-is) and launch each
+cabinet normally:
+
+* every cabinet PC needs its seat IP on its LAN interface
+  (`192.168.112.11/24`, `.12/24`, … on the same segment), because the loader
+  reports that address as the cabinet's adapter address;
+* allow UDP 20199 (discovery) and 20100 (session) between the cabinets;
+* use the game's own LAN/VS matching as on real cabinets — the guests'
+  discovery broadcast does the pairing.
+
+The rendezvous shape above (`OnlineMatching = 1`, `WorldMode = lan`) works
+too and reassigns group/slot from the authority at every launch; use
+`lan-prepare` for the no-server direct shape, or to pre-seed distinct data
+folders.
+
+### If a cabinet drops mid-race
+
+The race does not end for the survivors. The authority marks the dropped
+member disconnected and removes it from the expected result set:
+
+* **4 cabinets:** three keep racing and their results commit the round
+  (exactly once). A member that reported before dropping keeps its finish;
+  one that never reported is `dnf` in the commit.
+* **2 cabinets:** with no peer left the round commits as `abandoned` (not
+  silently lost) and the room survives.
+* **Rejoin:** the dropped seat resumes its bridge and rejoins the *same*
+  room and slot (`SeatAgent.rejoin` / `OnlineSession.rejoin`); its heartbeat
+  does this automatically after an external drop. The reply carries the
+  committed result for the round it missed, a late result is stored but
+  never rewrites the commit, and replaying a result returns the same
+  `commit_id`. `OnlineSession.disconnect()` additionally pauses the relay
+  bridge and suppresses heartbeat auto-rejoin until `rejoin()` is called.
+
+Boundary, stated plainly: results are reported by the host agent over the
+control socket (host-tested, with a rootless netns relay mesh). The Wine
+lane has no guest-finish signal yet, so Play does not submit results
+automatically, and a live multi-cabinet Wine/WAN race — including a real
+cable-pull — still needs operator validation.
+
 ## Where things go
 
 ```
