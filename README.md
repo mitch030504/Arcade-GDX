@@ -565,6 +565,13 @@ microphone/speaker devices are only proven by a real operator session —
 the automated tests use a synthetic tone, never a microphone; Windows
 online is still experimental (the seat networking path is Linux-first).
 
+## Public online server
+
+To play over the internet, host the authority/relay once and point every
+cabinet at it (players need outbound UDP only). Deployment, systemd unit,
+firewall ports and player INI are in
+[docs/online-hosting.md](docs/online-hosting.md).
+
 ## Where things go
 
 ```

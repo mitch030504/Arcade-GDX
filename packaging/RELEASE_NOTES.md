@@ -27,6 +27,10 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   changes, plus a keep-alive every 30 s. Read-only; a run stuck on NOW LOADING then says which row is
   pending. Ported from the main project's Windows host probe. Host test: `hook/test/boot_probe_test.c`.
 
+### Public online server docs (next release, fork)
+- Added `docs/online-hosting.md` with the authority/relay deployment (systemd,
+  UDP 20200/20201), player `[Network]` configuration and boundaries.
+
 ### Game profiles (next release, fork)
 - **Named profiles** for the settings that usually differ between players or cabinets:
   `--profile NAME` (any command) moves `mkdxhook.ini`, the game's `F:`/`G:` saves and, optionally,
