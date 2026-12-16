@@ -113,6 +113,13 @@ class WorldConfig:
     heartbeat_seconds: float = 2.0
     netns: bool = True
     tap_name: str = "eth0"
+    # Policy of the status probe used when connecting to an external
+    # authority: each probe waits probe_timeout seconds and the datagram is
+    # sent probe_attempts times; _probe_until keeps retrying until its own
+    # deadline.  The 0.5 s x 1 default caps a usable WAN round trip at
+    # ~0.5 s (about 245 ms one way); raise both for high-RTT links.
+    probe_timeout: float = 0.5
+    probe_attempts: int = 1
     # UDP voice port advertised to the room in queue/rejoin (participant
     # table).  Not read from the INI here: play.py sets it from the
     # [Voice] Port / direct-transport allocation in agdx/chatvoice.py
@@ -202,6 +209,12 @@ def read_config(ini_path: str | None = None) -> WorldConfig:
     timeout = _cfg_float(cp, "Network", "WorldQueueTimeout", 120.0)
     if timeout <= 0:
         raise WorldError("[Network] WorldQueueTimeout must be > 0")
+    probe_timeout = _cfg_float(cp, "Network", "WorldProbeTimeout", 0.5)
+    if probe_timeout <= 0:
+        raise WorldError("[Network] WorldProbeTimeout must be > 0")
+    probe_attempts = _cfg_int(cp, "Network", "WorldProbeAttempts", 1)
+    if not 1 <= probe_attempts <= 10:
+        raise WorldError("[Network] WorldProbeAttempts must be 1..10")
     mode = str(cp.get("Network", "WorldMode", fallback="world")).strip().lower() or "world"
     if mode not in ("world", "lan", "internet"):
         raise WorldError("[Network] WorldMode must be world, lan or internet")
@@ -240,6 +253,8 @@ def read_config(ini_path: str | None = None) -> WorldConfig:
         heartbeat_seconds=heartbeat,
         netns=_cfg_bool(cp.get("Network", "WorldNetns", fallback="1"), True),
         tap_name=str(cp.get("Network", "WorldTapName", fallback="eth0")).strip() or "eth0",
+        probe_timeout=probe_timeout,
+        probe_attempts=probe_attempts,
     )
 
 
@@ -313,7 +328,8 @@ class WorldService:
         deadline = time.monotonic() + max(0.0, timeout)
         while True:
             reply = _probe_status(self.config.host, self.config.control_port,
-                                  timeout=0.5, attempts=1)
+                                  timeout=self.config.probe_timeout,
+                                  attempts=self.config.probe_attempts)
             if reply is not None:
                 return True
             if time.monotonic() >= deadline:

@@ -117,6 +117,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.service, "auto")
         self.assertEqual(cfg.host, "127.0.0.1")
         self.assertTrue(cfg.netns)
+        self.assertEqual((cfg.probe_timeout, cfg.probe_attempts), (0.5, 1))
 
     def test_config_options_parse_and_invalid_values_fail(self):
         with tempfile.TemporaryDirectory() as d:
@@ -130,6 +131,7 @@ class ConfigTests(unittest.TestCase):
                     "WorldRegion = EU\nWorldNearby = 0\nWorldName = MARIO\n"
                     "WorldPeerSeed = seat-1\nWorldQueueTimeout = 5\n"
                     "WorldHeartbeatSeconds = 0.5\nWorldNetns = 0\n"
+                    "WorldProbeTimeout = 1.0\nWorldProbeAttempts = 2\n"
                     "[Card]\nName = CARDNAME\n")
             cfg = world.read_config(ini)
             self.assertTrue(cfg.enabled)
@@ -146,11 +148,20 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(cfg.queue_timeout, 5.0)
             self.assertEqual(cfg.heartbeat_seconds, 0.5)
             self.assertFalse(cfg.netns)
+            self.assertEqual((cfg.probe_timeout, cfg.probe_attempts), (1.0, 2))
 
             with open(ini, "w", encoding="utf-8") as f:
                 f.write("[Options]\nOnlineMatching = 1\n[Network]\nWorldCapacity = 3\n")
             with self.assertRaises(world.WorldError):
                 world.read_config(ini)
+            for bad in ("WorldProbeTimeout = 0\n",
+                        "WorldProbeTimeout = -1\n",
+                        "WorldProbeAttempts = 0\n",
+                        "WorldProbeAttempts = 11\n"):
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write("[Options]\nOnlineMatching = 1\n[Network]\n" + bad)
+                with self.assertRaises(world.WorldError):
+                    world.read_config(ini)
 
     def test_seat_addresses_and_mac(self):
         self.assertEqual([world.seat_ip(i) for i in range(4)],
@@ -271,6 +282,27 @@ class ServiceTests(unittest.TestCase):
             svc.stop()
         self.assertIsNone(world._probe_status("127.0.0.1", ep["control_port"],
                                               timeout=0.2, attempts=1))
+
+    def test_external_probe_uses_configured_timeout_and_attempts(self):
+        cfg = world.WorldConfig(
+            enabled=True, service="0", host="127.0.0.1", control_port=1,
+            relay_port=2, probe_timeout=0.25, probe_attempts=2)
+        calls = []
+        orig = world._probe_status
+
+        def fake(host, port, timeout=0.8, attempts=1):
+            calls.append((host, port, timeout, attempts))
+            return None if len(calls) == 1 else {"service": "mkdx_gn"}
+
+        world._probe_status = fake
+        try:
+            svc = world.WorldService(cfg)
+            ep = svc.start()
+        finally:
+            world._probe_status = orig
+        self.assertTrue(ep["reused"])
+        self.assertEqual(calls[0], ("127.0.0.1", 1, 0.25, 2))
+        self.assertGreaterEqual(len(calls), 2)
 
     def test_auto_reuses_existing_service_on_fixed_ports(self):
         # Pick free UDP ports first, then exercise the host file lock.
