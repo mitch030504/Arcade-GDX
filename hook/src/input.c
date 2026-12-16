@@ -10,6 +10,7 @@
 //   JOY<id>:POV_UP/DOWN/LEFT/RIGHT
 // O arquivo é relido automaticamente quando muda (o configurador aplica na hora).
 #include "hook.h"
+#include "analog_cal.h"
 #include "input_map.h"
 #include <stdlib.h>
 #include <string.h>
@@ -47,6 +48,11 @@ static int map_byte[A_COUNT], map_bit[A_COUNT];
 static FILETIME ini_time;
 static CRITICAL_SECTION cfg_cs; static int sony_pads = -1;
 static int cfg_cs_init;
+// [Analog] JVS calibration (the guest's Test Mode Analog page fields) and
+// the key that learns it from the wheel's observed travel.
+static analog_cal g_cal;
+static int learn_key;
+static int learn_pending;
 
 int cfg_int(const char *sec, const char *key, int def) { return GetPrivateProfileIntA(sec, key, def, g_ini); }
 
@@ -152,6 +158,37 @@ static void load_bindings(void) {
     }
 }
 
+// Six values mirroring the guest record's Analog page fields (+0x28..+0x3C).
+// An absent key keeps the cabinet default, so an old mkdxhook.ini behaves
+// exactly as before.
+static void load_analog_cal(void) {
+    analog_cal c;
+    char txt[32], key[16];
+    unsigned v;
+    const struct { const char *key; unsigned *field; } keys[] = {
+        {"WheelCenter", &c.wheel_center}, {"WheelMax", &c.wheel_max},
+        {"AccelCenter", &c.accel_center}, {"AccelMax", &c.accel_max},
+        {"BrakeCenter", &c.brake_center}, {"BrakeMax", &c.brake_max},
+    };
+    analog_cal_factory(&c);
+    for (int i = 0; i < (int)(sizeof keys / sizeof keys[0]); i++) {
+        cfg_str("Analog", keys[i].key, "", txt, sizeof txt);
+        if (!txt[0]) continue;
+        if (analog_cal_parse(txt, &v)) *keys[i].field = v;
+        else hlog("config: [Analog] %s=%s invalido (0..65535); mantendo %u",
+                  keys[i].key, txt, *keys[i].field);
+    }
+    if (!analog_cal_valid(&c)) {
+        hlog("config: calibracao analogica invalida (volante %u/%u acelerador %u/%u freio %u/%u); usando a de fabrica",
+             c.wheel_center, c.wheel_max, c.accel_center, c.accel_max, c.brake_center, c.brake_max);
+        analog_cal_factory(&c);
+    }
+    g_cal = c;
+    cfg_str("Analog", "LearnKey", "F10", key, sizeof key);
+    learn_key = vk_from_name(key);
+    if (!learn_key) learn_key = VK_F10;
+}
+
 void config_load(void) {
     if (!cfg_cs_init) { InitializeCriticalSection(&cfg_cs); cfg_cs_init = 1; }
     EnterCriticalSection(&cfg_cs);
@@ -190,6 +227,7 @@ void config_load(void) {
     only_focus = cfg_int("General", "InputOnlyWhenFocused", 1);
     inv_gas = cfg_int("Analog", "InvertGas", 0);
     inv_brake = cfg_int("Analog", "InvertBrake", 0);
+    load_analog_cal();
     // bits JVS (byte0: b7 Start b6 Service b5 Up b4 Down b3 Left b2 Right b1 Push1 b0 Push2; byte1: b7 Push3 ...)
     // No teste de I/O do jogo: 1.5 e 1.4 = botoes de item (esquerdo e direito do volante), 1.1 = botao
     // Mario, 0.1 = Enter do menu de teste (issue #4).
@@ -429,14 +467,6 @@ static float dz(float v) { // zona morta em meio-eixo 0..1
     return (v - d) / (1 - d);
 }
 
-// Curso do pedal na calibracao do proprio jogo: repouso 0xA000, fundo 0xD000.
-static int pedal_u16(float t, int invert) {
-    if (t < 0) t = 0; else if (t > 1) t = 1;
-    if (invert) t = 1.f - t;
-    int u = 0xA000 + (int)(t * 12288.0f + .5f);   // 0x3000 = 12288
-    return u > 0xD000 ? 0xD000 : u;
-}
-
 // valor da binding: meio-eixo/curso/botão -> 0..1 ; eixo inteiro -> -1..1 (em *full)
 static float eval(const binding *b, int focused, float *full, int *has_full, int ignore_pad_full) {
     switch (b->type) {
@@ -506,6 +536,95 @@ static float action(int a, int focused, float *full, int *has_full) {
     return best;
 }
 
+// -------------------------------------------------- learn analog calibration
+// F10 snapshots the wheel's observed min/max and projects the travel onto the
+// cabinet spans, then writes the six [Analog] values. The guest's Test Mode
+// Analog page writes the same fields into its record; `run.py analog
+// from-record` imports them here, and both feed analog_cal_steer/pedal above.
+static int learn_wheel_id(void) {
+    for (int id = 0; id < 16; id++) {
+        joy_poll(id);
+        if (joys[id].ok == 1 && joy_is_wheel(&joys[id])) return id;
+    }
+    return -1;
+}
+
+static int learn_axis_for(int a, int dev, int mode, int fallback) {
+    for (int i = 0; i < nbinds[a]; i++) {
+        binding *b = &binds[a][i];
+        if (b->type == BT_JOYAXIS && (b->dev & 15) == dev && (mode < 0 || b->mode == mode))
+            return b->idx;
+    }
+    return fallback;
+}
+
+static void analog_save_ini(const analog_cal *c) {
+    struct { const char *key; unsigned value; } kv[] = {
+        {"WheelCenter", c->wheel_center}, {"WheelMax", c->wheel_max},
+        {"AccelCenter", c->accel_center}, {"AccelMax", c->accel_max},
+        {"BrakeCenter", c->brake_center}, {"BrakeMax", c->brake_max},
+    };
+    for (int i = 0; i < (int)(sizeof kv / sizeof kv[0]); i++) {
+        char v[16];
+        snprintf(v, sizeof v, "%u", kv[i].value);
+        WritePrivateProfileStringA("Analog", kv[i].key, v, g_ini);
+    }
+    WritePrivateProfileStringA(NULL, NULL, NULL, g_ini);   // flush the cache
+}
+
+static void analog_learn_axis(int id, int action, int mode, int fallback,
+                              int axis, analog_cal *c, int *learned) {
+    char err[128];
+    analog_cal next = *c;
+    int ax = learn_axis_for(action, id, mode, fallback);
+    int mn = (int)(joy_min[id][ax] * 32767.f);
+    int mx = (int)(joy_max[id][ax] * 32767.f);
+
+    if (!analog_cal_learn_axis(c, axis, mn, mx, &next, err, sizeof err)) {
+        hlog("calibracao: %s: %s", axis == ANALOG_AXIS_WHEEL ? "volante"
+             : axis == ANALOG_AXIS_ACCEL ? "acelerador" : "freio", err);
+        return;
+    }
+    *c = next;
+    (*learned)++;
+    hlog("calibracao: %s eixo %d faixa %d..%d -> %u/%u",
+         axis == ANALOG_AXIS_WHEEL ? "volante"
+         : axis == ANALOG_AXIS_ACCEL ? "acelerador" : "freio",
+         ax, mn, mx,
+         axis == ANALOG_AXIS_WHEEL ? c->wheel_center
+         : axis == ANALOG_AXIS_ACCEL ? c->accel_center : c->brake_center,
+         axis == ANALOG_AXIS_WHEEL ? c->wheel_max
+         : axis == ANALOG_AXIS_ACCEL ? c->accel_max : c->brake_max);
+}
+
+static void analog_learn(void) {
+    analog_cal c = g_cal;
+    int learned = 0;
+    int id = learn_wheel_id();
+
+    if (id < 0) {
+        hlog("calibracao: nenhum volante winmm encontrado; nada aprendido");
+        return;
+    }
+    analog_learn_axis(id, A_STEER, 2, 0, ANALOG_AXIS_WHEEL, &c, &learned);
+    if (pedal_mode == PEDALS_COMBINED) {
+        hlog("calibracao: pedais combinados; so o volante foi aprendido");
+    } else {
+        analog_learn_axis(id, A_GAS, 1, 1, ANALOG_AXIS_ACCEL, &c, &learned);
+        analog_learn_axis(id, A_BRAKE, 1, 2, ANALOG_AXIS_BRAKE, &c, &learned);
+    }
+    if (!learned) {
+        hlog("calibracao: nada aprendido; mova o volante e os pedais por todo o curso antes do F10");
+        return;
+    }
+    analog_save_ini(&c);
+    g_cal = c;
+    config_load();
+    hlog("calibracao analogica salva: volante %u/%u acelerador %u/%u freio %u/%u",
+         c.wheel_center, c.wheel_max, c.accel_center, c.accel_max,
+         c.brake_center, c.brake_max);
+}
+
 void input_init(void) {
     const char *dlls[] = { "xinput1_4.dll", "xinput1_3.dll", "xinput9_1_0.dll" };
     for (int i = 0; i < 3 && !pXInputGetState; i++) {
@@ -561,6 +680,22 @@ void input_poll(input_state *s) {
     if (autoplay < 0) { char e[8]; autoplay = GetEnvironmentVariableA("MKDX_AUTOPLAY", e, sizeof e) > 0;
         autocard = GetEnvironmentVariableA("MKDX_AUTOCARD", e, sizeof e) > 0;
         autocoin = GetEnvironmentVariableA("MKDX_AUTOCOIN", e, sizeof e) > 0; t0 = GetTickCount(); }
+    // F10 ([Analog] LearnKey) or MKDX_CALIBRATE_AT_MS: learn the analog span.
+    // The write runs after the config lock is released (config_load re-enters it).
+    {
+        static int latch, scripted;
+        if (learn_key && fg && (GetAsyncKeyState(learn_key) & 0x8000)) {
+            if (!latch) { latch = 1; learn_pending = 1; }
+        } else latch = 0;
+        if (!scripted) {
+            char e[32] = "";
+            if (GetEnvironmentVariableA("MKDX_CALIBRATE_AT_MS", e, sizeof e) > 0 &&
+                GetTickCount() - t0 >= (DWORD)strtoul(e, NULL, 10)) {
+                scripted = 1;
+                learn_pending = 1;
+            }
+        }
+    }
     if (autocoin) {   // teste da janela do Banapass: uma ficha aos 75 s e Start
         DWORD t = GetTickCount() - t0;
         if (t > 75000 && t < 75300) on[A_COIN] = 1;
@@ -664,10 +799,14 @@ void input_poll(input_state *s) {
     // normalised as (v - low) / span): steering spans 0x0FFE..0xF000 about a
     // centre of exactly 0x7FFF, and both pedals rest at 0xA000 and reach
     // 0xD000. Centring on 0x8000 trips the guest's own "centred?" test, and a
-    // pedal at 0 reads as full throttle.
-    int sv = 0x7FFF + (int)((long long)steer * 0x7001 / 32767);
-    if (sv < 0x0FFE) sv = 0x0FFE; else if (sv > 0xF000) sv = 0xF000;
-    int gv = pedal_u16(val[A_GAS], inv_gas), bv = pedal_u16(val[A_BRAKE], inv_brake);
+    // pedal at 0 reads as full throttle. [Analog] can narrow or shift those
+    // spans (the Test Mode Analog page values, learned with F10 or imported
+    // with `run.py analog from-record`); the defaults are the cabinet record.
+    int sv = (int)analog_cal_steer(&g_cal, steer / 32767.f);
+    int gv = (int)analog_cal_pedal(g_cal.accel_center, g_cal.accel_max,
+                                  inv_gas ? 1.f - val[A_GAS] : val[A_GAS]);
+    int bv = (int)analog_cal_pedal(g_cal.brake_center, g_cal.brake_max,
+                                  inv_brake ? 1.f - val[A_BRAKE] : val[A_BRAKE]);
     for (int k = 0; k < 8; k++) s->analog[k] = 0x7FFF;
     s->analog[ch_steer] = sv;
     s->analog[ch_gas] = gv;
@@ -692,4 +831,5 @@ void input_poll(input_state *s) {
         }
     }
     LeaveCriticalSection(&cfg_cs);
+    if (learn_pending) { learn_pending = 0; analog_learn(); }
 }

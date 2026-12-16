@@ -10,6 +10,7 @@
                                           RecompLauncher passes its own)
 Internal: server, popup card|pause, english apply|revert|status.
 Test Mode record: testmode list|verify|backup|edit (operator settings, see agdx/testmode.py).
+Analog calibration: analog show|set|from-record|clear (see agdx/analog.py).
 Online matching: online serve|status|doctor|lan-prepare|lan-verify (world authority/relay + direct LAN seats, see agdx/world.py).
 Local account identity (OnlineName, rank plate, card-save revision):
 identity show|bind|set-online-name|result|card-save|plates|login|create|
@@ -105,6 +106,9 @@ def main(argv=None):
     if sub == "testmode":
         from . import testmode
         return testmode.main(argv[1:]) or 0
+    if sub == "analog":
+        from . import analog
+        return analog.main(argv[1:]) or 0
     if sub == "online":
         from . import world
         return world.main(argv[1:]) or 0

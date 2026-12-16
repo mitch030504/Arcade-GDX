@@ -11,6 +11,17 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 [Visual C++ 2010 Redistributable **x86**](https://www.microsoft.com/download/details.aspx?id=26999) and the
 [DirectX End-User Runtime (June 2010)](https://www.microsoft.com/download/details.aspx?id=8109). See the README for everything else.
 
+### Analog calibration and the NOTICE default (next release, fork)
+- **Analog calibration** (`[Analog]` in `mkdxhook.ini`, **Controls & Banapass → Ajustes**):
+  the loader now publishes the JVS wheel/pedal values through the same six spans as the guest's
+  Test Mode **I/O test → Analog** page (record `+0x28..+0x3C`). **F10** in game learns the span
+  from the wheel's observed travel and writes it; `python3 run.py analog show|set|from-record|clear`
+  reads and writes the same values, and `from-record` imports what the in-game page saved.
+  The cabinet values stay the defaults. Host tests: `hook/test/analog_cal_test.c`,
+  `tests/test_analog.py`.
+- **NOTICE screen**: now shown by default, matching the cabinet and TeknoParrot's
+  `SkipNoticeScreen = 0`; set `[Options] SkipNotice = 1` (or `MKDX_SKIP_NOTICE=1`) to skip it.
+
 ### Camera QR scanning (next release, fork)
 - **Game QR codes through the camera** (`[Camera] QRScan = 1`, `QRInterval = 6`, also in
   **Controls & Banapass → Ajustes**): the fork's camera pipeline decodes the game's 28 fixed

@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include "hook.h"
 #include <string.h>
+#include "boot_seq.h"
 #include "qr.h"
 
 typedef struct { char path[128]; } note;
@@ -171,7 +172,7 @@ int __cdecl seq_remap(int id) {
     int to = id;
     static int dbg = -1; if (dbg < 0) dbg = cfg_int("Debug", "SeqLog", 0);
     if (dbg) hlog("seq: troca %d -> %d", cur, id);
-    if (to == 2 && g_skip_notice) to = 4;   // o proprio aviso vai para a 4 quando termina
+    to = boot_seq_remap(to, g_skip_notice);   // aviso (2) -> demonstracao (4) quando a opcao esta ligada
     if (g_turbo && to > 1) { g_turbo = 0; hlog("boot: fim do carregamento, vsync normal"); }
     if (to != id) hlog("boot: aviso pulado (sequencia %d -> %d)", id, to);
     return to;
@@ -274,7 +275,10 @@ void options_apply(HMODULE exe) {
         hlog("video: limite de %d quadros por segundo, vsync %s", g_fps, g_novsync ? "desligado" : "ligado");
     }
     if (!install_present()) hlog("Present NAO encontrado: limite de quadros e karts de QR desligados");
-    g_skip_notice = cfg_int("Options", "SkipNotice", 1);
+    // Default: show the notice, as the cabinet and TeknoParrot's SkipNoticeScreen=0 do.
+    // MKDX_SKIP_NOTICE=1/0 overrides the INI for scripted runs.
+    g_skip_notice = cfg_int("Options", "SkipNotice", 0);
+    { char e[8]; if (GetEnvironmentVariableA("MKDX_SKIP_NOTICE", e, sizeof e) > 0) g_skip_notice = atoi(e) != 0; }
     {   uint8_t *at = EVA(0x7551F7);
         if (bytes_eq(at, "8B4640508BC6E8")) {
             seq_ret = EVA(0x7551FD);

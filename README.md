@@ -55,7 +55,7 @@ cards that keep your progress, controller setup in a window, and the English fan
 - 🇺🇸 **English.** The [MKDX-English-Mod](https://github.com/Harmmmm/MKDX-English-Mod) fan translation,
   downloaded and applied on your PC, with American spelling. Switch back to Japanese at any time.
 - 🎁 **QR promo characters and karts** unlocked; **race narrator** off. Both are options.
-- ⚡ **Fast boot**: the cabinet loading goes from about 80 s to about 35 s to the attract demo, and the NOTICE screen is skipped. Both are options.
+- ⚡ **Fast boot**: the cabinet loading goes from about 80 s to about 35 s to the attract demo. The NOTICE screen is shown by default (like the cabinet and TeknoParrot's `SkipNoticeScreen = 0`); `SkipNotice = 1` (or `MKDX_SKIP_NOTICE=1`) skips it. Both are options.
 - 🖥️ **Steady full screen on Linux.** With gamescope installed, Alt+Tab never leaves the picture
   stuck in a corner.
 - 🖥️ **Custom render size (experimental).** `[Video] CustomResolution` (default `1360x768`, also
@@ -128,6 +128,7 @@ release in case your system has none.
 | Touch Banapass card | F3 | LB |
 | Pause (keep playing / save and quit) | Enter + 5 | Start + Select |
 | Test / Service (operator menu) | F1 / F2 | — |
+| Learn analog range (wheel/pedals) | F10 | — |
 
 To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; navigate with **W / S**
 (or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F2. Change them in
@@ -174,6 +175,28 @@ Two settings need care:
 - **IC card vendor** (+0x1A): the loader turns the card vendor off at runtime (at `0x601EC0`,
   when `[General] DisableCardVender=1`) and does not rewrite this record byte, so the value you
   set on the Game page is kept and applies on the next boot.
+
+### Analog calibration (wheel and pedals)
+
+The loader publishes the JVS analog values through the same six spans the guest's
+**Test Mode → I/O test → Analog** page calibrates (record `+0x28..+0x3C`: steering
+centre/full end, accelerator rest/full press, brake rest/full press). The cabinet record
+values are the defaults, so nothing changes until you calibrate. Three ways to set them:
+
+- **F10 in game** (or `[Analog] LearnKey`): turn the wheel lock to lock and press both
+  pedals fully, then press F10. The loader learns the observed travel and writes the six
+  `[Analog]` values to `mkdxhook.ini`; `MKDX_CALIBRATE_AT_MS` does the same at a scheduled
+  time for scripted runs.
+- **The in-game Analog page**: it saves the values into the Test Mode record;
+  `python3 run.py analog from-record --write` imports them.
+- **By hand or in the settings window** (**Controls & Banapass → Ajustes**):
+
+```sh
+python3 run.py analog show                 # INI, factory and Test Mode record values
+python3 run.py analog from-record --write  # what the in-game page saved
+python3 run.py analog set wheel_max=0xE800 --write
+python3 run.py analog clear --write        # back to the cabinet defaults
+```
 
 PlayStation controllers (DualSense, DualShock 4) work like an Xbox pad without DS4Windows or Steam Input:
 Cross = A, Circle = B, Square = X, Triangle = Y, Options = Start, Create = Back.

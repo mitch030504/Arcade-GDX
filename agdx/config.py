@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QRadioButton, QScrollArea, QSlider, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
                                QWidget, QButtonGroup, QSizePolicy)
 
-from . import identity as idmod, paths, plat, resolution
+from . import analog, identity as idmod, paths, plat, resolution
 from . import clone as clone_plane
 from .i18n import tx
 
@@ -1125,6 +1125,26 @@ class MainWindow(QMainWindow):
         self.on_opt(init=True)
         side.addWidget(opt)
 
+        cal = QGroupBox(tx("Calibração analógica (Test Mode)")); cg = QGridLayout(cal)
+        self.analog = {}
+        cal_labels = {"WheelCenter": "Centro do volante", "WheelMax": "Fim do volante",
+                      "AccelCenter": "Repouso do acelerador", "AccelMax": "Fundo do acelerador",
+                      "BrakeCenter": "Repouso do freio", "BrakeMax": "Fundo do freio"}
+        for row, (_rec, key, default, _label) in enumerate(analog.FIELDS):
+            box = QSpinBox(); box.setRange(0, 0xFFFF)
+            box.setValue(self.cfg.getint("Analog", key, fallback=default))
+            box.setToolTip(tx("Mesmo campo da página I/O test → Analog do Test Mode; "
+                              "o F10 no jogo aprende a faixa do volante/pedais"))
+            cg.addWidget(QLabel(tx(cal_labels[key])), row, 0); cg.addWidget(box, row, 1)
+            self.analog[key] = box
+        b_import = QPushButton(tx("Ler do registro do Test Mode"))
+        b_import.clicked.connect(self.import_analog)
+        b_reset = QPushButton(tx("Valores de fábrica"))
+        b_reset.clicked.connect(self.reset_analog)
+        cg.addWidget(b_import, len(analog.FIELDS), 0)
+        cg.addWidget(b_reset, len(analog.FIELDS), 1)
+        side.addWidget(cal)
+
         og = QGroupBox(tx("Opções do jogo")); oo = QVBoxLayout(og)
         self.opts = {}
         for key, text, default, tip in (
@@ -1133,8 +1153,9 @@ class MainWindow(QMainWindow):
                 ("Narrator", "Narrador nas corridas", 0, "Voz do locutor comentando a corrida"),
                 ("FastBoot", "Boot rápido (carregamento do gabinete mais curto)", 1,
                  "Carrega as texturas em várias threads e, só durante o carregamento, desenha sem esperar o vsync"),
-                ("SkipNotice", "Pular a tela de aviso (NOTICE)", 1,
-                 "Pula o aviso de uso exclusivo no Japão que aparece depois do carregamento"),
+                ("SkipNotice", "Pular a tela de aviso (NOTICE)", 0,
+                 "Pula o aviso de uso exclusivo no Japão que aparece depois do carregamento "
+                 "(padrão: mostra, como o gabinete e o SkipNoticeScreen=0 do TeknoParrot)"),
                 ("CardPicker", "Perguntar qual Banapass usar quando o jogo pedir o cartão", 1,
                  "Abre uma janela (com o jogo pausado) para escolher, criar ou apagar cartões"),
                 ("PauseCombo", "Pausar com Start + Select (continuar ou sair)", 1,
@@ -1296,6 +1317,8 @@ class MainWindow(QMainWindow):
             self.cfg.set("Bindings", key, ", ".join(r.bindings))
         self.cfg.set("Analog", "DeadzonePercent", str(self.dead.value()))
         self.cfg.set("Analog", "KeyboardSteerSpeed", str(self.speed.value()))
+        if hasattr(self, "analog"):
+            for key, box in self.analog.items(): self.cfg.set("Analog", key, str(box.value()))
         self.cfg.set("General", "InputOnlyWhenFocused", "1" if self.focus.isChecked() else "0")
         if hasattr(self, "prefer_wheel"):
             self.cfg.set("General", "PreferWheel", "1" if self.prefer_wheel.isChecked() else "0")
@@ -1371,6 +1394,23 @@ class MainWindow(QMainWindow):
         self._ini_mtime = os.path.getmtime(INI)
         self.dirty = False
         self.status.setText("✔ " + tx("Salvo — o jogo já está usando os novos controles."))
+
+    def import_analog(self):
+        try:
+            path, record = analog.newest_record()
+        except Exception as error:
+            self.status.setText("✗ " + tx("Nenhum registro do Test Mode encontrado: ") + str(error))
+            return
+        if record is None:
+            self.status.setText("✗ " + tx("Nenhum registro do Test Mode encontrado"))
+            return
+        for key, value in analog.from_record(record).items():
+            self.analog[key].setValue(value)
+        self.status.setText(tx("Valores lidos de ") + path + tx(" (aplicados ao salvar)"))
+
+    def reset_analog(self):
+        for key, value in analog.factory().items():
+            self.analog[key].setValue(value)
 
     def on_changed(self):
         self.save()

@@ -70,6 +70,22 @@ EN = {
     "Tecla do chat (abrir)": "Chat key (open)", "Tecla de falar (PTT)": "Talk key (PTT)",
     "Tecla de alternar modo de voz": "Voice mode cycle key", "Tecla de silenciar": "Mute key",
     "Vídeo": "Video",
+    # analog calibration (config.py)
+    "Calibração analógica (Test Mode)": "Analog calibration (Test Mode)",
+    "Centro do volante": "Steering centre",
+    "Fim do volante": "Steering full end",
+    "Repouso do acelerador": "Accelerator rest",
+    "Fundo do acelerador": "Accelerator full press",
+    "Repouso do freio": "Brake rest",
+    "Fundo do freio": "Brake full press",
+    "Mesmo campo da página I/O test → Analog do Test Mode; o F10 no jogo aprende a faixa do volante/pedais":
+        "The same field as Test Mode's I/O test → Analog page; F10 in game learns the wheel/pedal span",
+    "Ler do registro do Test Mode": "Read from the Test Mode record",
+    "Valores de fábrica": "Factory values",
+    "Nenhum registro do Test Mode encontrado: ": "No Test Mode record found: ",
+    "Nenhum registro do Test Mode encontrado": "No Test Mode record found",
+    "Valores lidos de ": "Values read from ",
+    " (aplicados ao salvar)": " (applied on save)",
     "Limitar a 60 quadros por segundo (velocidade certa)": "Limit to 60 frames per second (right game speed)",
     "O jogo anda um passo por quadro, como no gabinete (60 Hz). Sem o limite, num monitor de 120/144 Hz ele corre rápido demais.":
         "The game moves one step per frame, like the cabinet (60 Hz). Without the limit it runs too fast on a 120/144 Hz monitor.",
