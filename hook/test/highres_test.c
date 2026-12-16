@@ -59,6 +59,14 @@ static void test_qr(void)
     CHECK_EQ(highres_scale_rect(2560, -1, r), 0);
     CHECK_EQ(r[3], 384);
     CHECK_EQ(highres_scale_rect(2560, 1440, NULL), 0);
+
+    /* Rounding is symmetric around zero (round half away from zero). */
+    CHECK_EQ(highres_scale_dim(288, 2560, 1360), 542);
+    CHECK_EQ(highres_scale_dim(-288, 2560, 1360), -542);
+    CHECK_EQ(highres_scale_dim(3, 1360, 1360), 3);
+    CHECK_EQ(highres_scale_dim(7, 10, 4), 18);   /* 17.5 rounds away from zero */
+    CHECK_EQ(highres_scale_dim(-7, 10, 4), -18);
+    CHECK_EQ(highres_scale_dim(7, 0, 4), 7);     /* invalid screen: unchanged */
 }
 
 static void test_water(void)
@@ -106,11 +114,19 @@ static void test_frames(void)
     CHECK_EQ(highres_water_frame(f, 0x400000, 2560, 1440), 0);
     CHECK_EQ(f[2], 480);
     CHECK_EQ(highres_water_frame(NULL, 0x400000, 2560, 1440), 0);
+    /* No render size: never rewrite (the caller keeps the design size). */
+    f[0] = 0x407C3F; f[1] = 1360; f[2] = 768; f[3] = 28;
+    CHECK_EQ(highres_water_frame(f, 0x400000, 0, 1440), 0);
+    CHECK_EQ(f[1], 1360);
 
     /* QR frame at the preview call: design rect scaled to the screen. */
     f[0] = 0x7F26AC; f[1] = 536; f[2] = 52; f[3] = 288; f[4] = 384;
     CHECK_EQ(highres_qr_frame(f, 0x400000, 2560, 1440), 1);
     CHECK_EQ(f[1], 1009); CHECK_EQ(f[2], 98); CHECK_EQ(f[3], 542); CHECK_EQ(f[4], 720);
+    /* ASLR: the same call site at a shifted base still matches. */
+    f[0] = 0x7F26AC + 0x200000; f[1] = 536; f[2] = 52; f[3] = 288; f[4] = 384;
+    CHECK_EQ(highres_qr_frame(f, 0x600000, 2560, 1440), 1);
+    CHECK_EQ(f[1], 1009);
     /* Another caller of 0x42A4F0 keeps its rectangle. */
     f[0] = 0x7EC700; f[1] = 536; f[2] = 52; f[3] = 288; f[4] = 384;
     CHECK_EQ(highres_qr_frame(f, 0x400000, 2560, 1440), 0);
@@ -147,6 +163,24 @@ static void test_ortho(void)
     memset(m, 0, sizeof m);
     m[0] = 2.0f / 640; m[5] = -2.0f / 360; m[3] = -1.0f; m[7] = 1.0f;
     CHECK_EQ(highres_ortho_fix(m), 1);
+
+    /* Already the design ortho still wins over the origin clause. */
+    memset(m, 0, sizeof m);
+    m[0] = 2.0f / 1360; m[5] = -2.0f / 768; m[12] = -1.0f; m[13] = 1.0f;
+    CHECK_EQ(highres_ortho_fix(m), 0);
+
+    /* A centered 1280x720 ortho is a different UI layer, not the full-screen
+     * sprite ortho: only the top-left-origin form is rewritten. */
+    memset(m, 0, sizeof m);
+    m[0] = 2.0f / 1280; m[5] = -2.0f / 720;
+    CHECK_EQ(highres_ortho_fix(m), 0);
+    m[12] = -1.0f; m[13] = 1.0f;
+    CHECK_EQ(highres_ortho_fix(m), 1);
+
+    /* Positive m5 is not a top-left sprite ortho. */
+    memset(m, 0, sizeof m);
+    m[0] = 2.0f / 1280; m[5] = 2.0f / 720; m[12] = -1.0f; m[13] = 1.0f;
+    CHECK_EQ(highres_ortho_fix(m), 0);
 
     /* A projection-like or world matrix is never touched. */
     memset(m, 0, sizeof m);

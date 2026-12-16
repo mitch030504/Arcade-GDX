@@ -37,7 +37,8 @@
   `mkdxhook.ini` (padrão `1360x768`, também em **Controles e idioma → Vídeo**), ex.: `1920x1080`.
   Com `[Video] HighResPatches = 1` (padrão) o loader também corrige a configuração de vídeo do jogo,
   a interface 2D, os alvos da água e a prévia da câmera para a resolução escolhida; a validação ao
-  vivo em 1440p ainda está pendente. Veja o README em inglês.
+  vivo em 1440p ainda está pendente. As métricas de janela/monitor do sistema não são alteradas
+  (o A5 já fixa o modo e a swap chain do D3D). Veja o README em inglês.
 
 ## Como usar
 

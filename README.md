@@ -248,6 +248,14 @@ patches ported from the main project (`[Video] HighResPatches = 1`, the default)
   targets stay as designed;
 - the QR camera preview rectangle is scaled from the design canvas to the frame.
 
+The window/display metrics (`GetSystemMetrics`, `GetMonitorInfoW`,
+`EnumDisplaySettingsW`) are deliberately left at the real desktop values: the A5
+work already pins the D3D9/DXGI mode list and swap-chain to `CustomResolution`,
+the guest only asks for non-size metrics (Media Center, edge sizes, remote
+session) plus the monitor extent it uses to keep the window on screen, and
+reporting a larger fake monitor would push the window off a smaller desktop.
+Under gamescope the virtual screen is already the configured size.
+
 > [!WARNING]
 > **Non-default resolutions are still experimental.** The guest patches are
 > byte-guarded against `MK_AGP3_FINAL.exe` 1.18.16 and are host-tested, but the fork's
