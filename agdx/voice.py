@@ -326,6 +326,13 @@ class VoiceSession:
             return True
         return False
 
+    def release_ptt(self) -> bool:
+        """Drop a held PTT (focus loss / window close safety net)."""
+        if not self._ptt_held:
+            return False
+        self._ptt_held = False
+        return True
+
     def key_up(self, raw: str) -> bool:
         if str(raw or "").upper() == self._ptt_key:
             self._ptt_held = False

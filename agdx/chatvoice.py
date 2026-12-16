@@ -753,6 +753,13 @@ class ChatVoiceClientCore:
             self._changed()
         return changed
 
+    def release_ptt(self) -> bool:
+        """Safety net for focus loss: never leave the microphone open."""
+        changed = self.voice.release_ptt()
+        if changed:
+            self._changed()
+        return changed
+
     def capture_pcm(self, samples) -> bool:
         """Encode one captured frame if (and only if) the session is
         transmitting, and forward it to the hub."""
@@ -997,6 +1004,13 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
             if token and not event.isAutoRepeat():
                 core.key_press(token)
                 refresh()
+            event.accept()
+
+        def focusOutEvent(self, event):  # noqa: N802 - Qt override name
+            # A held PTT whose release goes to another window would keep the
+            # mic open; drop it as soon as focus leaves the helper.
+            core.release_ptt()
+            refresh()
             event.accept()
 
         def keyReleaseEvent(self, event):  # noqa: N802 - Qt override name

@@ -201,6 +201,15 @@ class VoiceSessionTests(unittest.TestCase):
         self.assertIsNone(voice.encode_frame(samples))
         self.assertEqual(codec.encode_calls, 1)
 
+    def test_release_ptt_on_focus_loss(self):
+        voice, _codec = self._session()
+        self.assertFalse(voice.release_ptt())          # nothing held
+        voice.key_down("V")
+        self.assertTrue(voice.ptt_held())
+        self.assertTrue(voice.release_ptt())           # focus-out safety net
+        self.assertFalse(voice.ptt_held())
+        self.assertFalse(voice.release_ptt())          # idempotent
+
     def test_mode_cycle_f3_and_mute_f4(self):
         voice, _codec = self._session(VoiceMode.OFF)
         self.assertFalse(voice.wants_playback())
