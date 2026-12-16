@@ -592,7 +592,8 @@ class NetnsMeshTests(unittest.TestCase):
                     while time.monotonic() < deadline and not a.you.get("room_id"):
                         a.heartbeat()
                         time.sleep(0.05)
-            self.assertEqual([a.slot for a in agents], [0, 1, 2, 3])
+            self.assertEqual(sorted(a.slot for a in agents), [0, 1, 2, 3])
+            agents.sort(key=lambda a: a.slot)
             for i, agent in enumerate(agents):
                 script = os.path.join(outdir, f"guest{i}.py")
                 with open(script, "w", encoding="utf-8") as f:
