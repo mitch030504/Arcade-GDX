@@ -23,7 +23,8 @@ Auto-detect order for the runtime binary (first valid ELF executable wins):
   1. ``$ARCADEGDX_NATIVE_BINARY``
   2. ``[Native] Binary``
   3. the release's bundled copy: ``<install>/native/mariokartdx-linux``
-     (``<install>/bin`` is accepted too)
+     (``<install>/bin`` is accepted too), with its DXVK Native libraries in
+     ``<install>/third_party/dxvk-native/lib32|lib64``
   4. a sibling checkout: ``../mkdx-x64-wt/build-check32/mariokartdx-linux``
 
 A configured path is authoritative: if it is missing or not an executable
@@ -60,6 +61,11 @@ NATIVE = "native"
 BACKENDS = (WINE, NATIVE)
 
 BINARY_NAME = "mariokartdx-linux"
+# Where a release may carry the runtime, in search order.  The DXVK Native
+# libraries that go with it live in <install>/third_party/dxvk-native/<lane>
+# (the binary's own RUNPATH is $ORIGIN/../third_party/dxvk-native/<lane>).
+BUNDLED_DIRS = ("native", "bin")
+DXVK_LANES = {32: "lib32", 64: "lib64"}
 ENV_BACKEND = "ARCADEGDX_BACKEND"
 ENV_BINARY = "ARCADEGDX_NATIVE_BINARY"
 
@@ -176,6 +182,18 @@ def validate_binary(path):
     return None
 
 
+def elf_class(path):
+    """32 or 64 from the ELF header, or None when it is not an ELF."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(5)
+    except OSError:
+        return None
+    if len(head) < 5 or head[:4] != b"\x7fELF":
+        return None
+    return {1: 32, 2: 64}.get(head[4])
+
+
 def elf_summary(path):
     """"ELF 32-bit LSB executable" style description for the UI, or ""."""
     try:
@@ -190,6 +208,24 @@ def elf_summary(path):
     return f"ELF {bits} {endian} executable"
 
 
+def bundled_dirs(install=None):
+    """The release directories that may carry the runtime, in search order."""
+    install = install or paths.INSTALL
+    return [os.path.join(install, sub) for sub in BUNDLED_DIRS]
+
+
+def dxvk_lane(binary):
+    """The DXVK Native lane matching the runtime's ELF class ("lib32"/"lib64")."""
+    return DXVK_LANES.get(elf_class(binary), "lib32")
+
+
+def bundled_dxvk_dir(binary, install=None):
+    """The release's DXVK Native directory for this runtime, or None."""
+    candidate = os.path.join(install or paths.INSTALL, "third_party",
+                             "dxvk-native", dxvk_lane(binary))
+    return candidate if os.path.isdir(candidate) else None
+
+
 def binary_candidates(install=None, ini_path=None, env=None):
     """[(origin, path)] in auto-detect order."""
     install = install or paths.INSTALL
@@ -201,8 +237,8 @@ def binary_candidates(install=None, ini_path=None, env=None):
     explicit_ini = read_settings(ini_path)["binary"]
     if explicit_ini:
         out.append(("[Native] Binary", os.path.expanduser(explicit_ini)))
-    for sub in ("native", "bin"):
-        out.append(("bundled", os.path.join(install, sub, BINARY_NAME)))
+    for directory in bundled_dirs(install):
+        out.append(("bundled", os.path.join(directory, BINARY_NAME)))
     parent = os.path.dirname(os.path.abspath(install))
     out.append(("sibling checkout",
                 os.path.join(parent, "mkdx-x64-wt", "build-check32", BINARY_NAME)))
@@ -438,6 +474,14 @@ def launch_plan(ini_path=None, game_dir=None, binary=None, base_env=None,
         path = binary
     else:
         path, origin = find_binary(ini_path=ini_path, env=env)
+    if origin == "bundled":
+        # The bundled runtime's RUNPATH already points at
+        # $ORIGIN/../third_party/dxvk-native/<lane>; LD_LIBRARY_PATH keeps the
+        # matching libraries reachable if the release is moved or unpacked.
+        dxvk = bundled_dxvk_dir(path)
+        if dxvk:
+            old = env.get("LD_LIBRARY_PATH")
+            env["LD_LIBRARY_PATH"] = dxvk + (os.pathsep + old if old else "")
     game_dir = game_dir or paths.GAME
     exe = os.path.join(game_dir, paths.GAME_EXE)
     if not os.path.isfile(exe):

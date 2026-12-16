@@ -16,7 +16,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from agdx import native, paths, play, prepare
 
 
-def write_elf(path, payload=b"\x7fELF\x01\x01\x01\x00" + b"\0" * 64, mode=0o755):
+def write_elf(path, payload=None, mode=0o755, bits=32):
+    if payload is None:
+        cls = 1 if bits == 32 else 2
+        machine = b"\x03\x00" if bits == 32 else b"\x3e\x00"
+        payload = (b"\x7fELF" + bytes([cls, 1, 1, 0]) + b"\0" * 8
+                   + b"\x02\x00" + machine + b"\x01\x00\x00\x00" + b"\0" * 52)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "wb") as f:
         f.write(payload)
@@ -106,6 +111,12 @@ class TestBinaryValidation(IniCase):
         self.assertEqual(native.elf_summary(self.elf()), "ELF 32-bit LSB executable")
         self.assertEqual(native.elf_summary(os.path.join(self.root, "none")), "")
 
+    def test_dxvk_lane_follows_the_elf_class(self):
+        self.assertEqual(native.dxvk_lane(self.elf()), "lib32")
+        self.assertEqual(native.dxvk_lane(
+            write_elf(os.path.join(self.root, "elf64"), bits=64)), "lib64")
+        self.assertEqual(native.dxvk_lane(os.path.join(self.root, "none")), "lib32")
+
 
 class TestBinaryDiscovery(IniCase):
     def env(self, **kw):
@@ -119,6 +130,29 @@ class TestBinaryDiscovery(IniCase):
                                           self.ini(), self.env())
         self.assertEqual(origin, "bundled")
         self.assertTrue(path.endswith(native.BINARY_NAME))
+
+    def test_bundled_native_dir_precedes_bin_and_sibling(self):
+        install = os.path.join(self.root, "install")
+        bundled = write_elf(os.path.join(install, "native", native.BINARY_NAME))
+        write_elf(os.path.join(install, "bin", native.BINARY_NAME))
+        write_elf(os.path.join(self.root, "mkdx-x64-wt", "build-check32",
+                               native.BINARY_NAME))
+        path, origin = native.find_binary(install, self.ini(), self.env())
+        self.assertEqual((path, origin), (bundled, "bundled"))
+
+    def test_candidate_order_is_env_ini_bundled_sibling(self):
+        install = os.path.join(self.root, "install")
+        env = self.env(ARCADEGDX_NATIVE_BINARY="/env-linux")
+        ini = self.ini("[Native]\nBinary = /ini-linux\n")
+        got = native.binary_candidates(install, ini, env)
+        self.assertEqual([origin for origin, _ in got],
+                         ["environment", "[Native] Binary", "bundled", "bundled",
+                          "sibling checkout"])
+        self.assertEqual([path for _, path in got[2:]],
+                         [os.path.join(install, "native", native.BINARY_NAME),
+                          os.path.join(install, "bin", native.BINARY_NAME),
+                          os.path.join(self.root, "mkdx-x64-wt", "build-check32",
+                                       native.BINARY_NAME)])
 
     def test_sibling_checkout(self):
         install = os.path.join(self.root, "arcade-gdx")
@@ -319,6 +353,25 @@ class TestLaunchPlan(IniCase):
                                             "DISPLAY": ":0"})
         self.assertEqual(plan.binary, target)
         self.assertEqual(plan.origin, "environment")
+
+    def test_bundled_runtime_prepends_its_dxvk_to_the_library_path(self):
+        install = os.path.join(self.root, "install")
+        write_elf(os.path.join(install, "native", native.BINARY_NAME))
+        dxvk = os.path.join(install, "third_party", "dxvk-native", "lib32")
+        os.makedirs(dxvk)
+        with mock.patch.object(native.paths, "INSTALL", install):
+            plan = native.launch_plan(ini_path=self.ini(), game_dir=self.game_dir(),
+                                      base_env={"LD_LIBRARY_PATH": "/opt/lib"})
+        self.assertEqual(plan.origin, "bundled")
+        self.assertEqual(plan.env["LD_LIBRARY_PATH"], dxvk + os.pathsep + "/opt/lib")
+
+    def test_explicit_runtime_does_not_get_the_release_dxvk(self):
+        install = os.path.join(self.root, "install")
+        os.makedirs(os.path.join(install, "third_party", "dxvk-native", "lib32"))
+        plan = native.launch_plan(ini_path=self.ini(), game_dir=self.game_dir(),
+                                  binary=self.elf(), base_env={})
+        self.assertEqual(plan.origin, "argument")
+        self.assertNotIn("LD_LIBRARY_PATH", plan.env)
 
 
 class TestTestModeTree(IniCase):

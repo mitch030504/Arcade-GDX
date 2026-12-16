@@ -748,6 +748,14 @@ sibling `../mkdx-x64-wt/build-check32/mariokartdx-linux`, in that order. A
 configured path that is missing or not an executable ELF stops Play with the
 reason instead of falling back silently.
 
+A release can carry the runtime: `packaging/build-linux.sh --with-native`
+(or `--with-native=/path/to/mariokartdx-linux`) puts it in
+`native/mariokartdx-linux` and its pinned DXVK Native libraries in
+`third_party/dxvk-native/lib32` (`lib64` for an x86-64 runtime), with the
+license notices and a `native/manifest.txt`. The runtime is 274 MB, about
+65 MB after the default debug-info strip, so this is opt-in; without it,
+install the runtime yourself or keep the sibling checkout.
+
 The settings that have a native equivalent are translated to the runtime's
 `ES3_*` variables: `CustomResolution` (render and window size), `UIAspect`
 (ultrawide 2D interface), `Borderless`, force feedback enable/gain, camera
@@ -769,6 +777,7 @@ hook/build.sh                       # needs MinGW: mingw-w64-gcc / gcc-mingw-w64
 pip install PySide6-Essentials
 python3 run.py                      # the Arcade GDX window, straight from the source
 packaging/build-linux.sh            # Linux release (tar.gz + AppImage) in dist/
+packaging/build-linux.sh --with-native  # the same, bundling mariokartdx-linux (sibling checkout)
 ```
 
 On Windows, `packaging\build-windows.ps1` makes the zip (it needs `hook\out\` from a MinGW build).

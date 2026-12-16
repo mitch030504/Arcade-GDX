@@ -10,3 +10,8 @@
   Not shipped: downloaded from its own repository on your PC when you pick English.
 - **ffmpeg** (optional, Linux only) — LGPL/GPL depending on build, https://ffmpeg.org.
   Not shipped: used only when the PC camera option is enabled, if `ffmpeg` is installed on the system.
+- **DXVK Native** (`third_party/dxvk-native`, Linux only) — zlib, https://github.com/doitsujin/dxvk.
+  Only in releases built with `--with-native`; the game's renderer libraries, not game data.
+- **mariokartdx-linux** (`native/`, Linux only) — MIT, from the main Mario Kart Arcade GP DX
+  static-recompilation project. Only in releases built with `--with-native`; the runtime, not
+  game data: you still need your own dump.

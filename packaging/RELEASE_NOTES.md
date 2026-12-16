@@ -32,6 +32,18 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   promo items, narrator, fast boot, pause combo, fps limit, high-res patches)
   do not map. Full table: `docs/native-backend.md`. Tests:
   `tests/test_native.py`.
+- **Bundled native runtime (Linux, opt-in):** `packaging/build-linux.sh
+  --with-native[=PATH]` puts the main project's `mariokartdx-linux` (274 MB,
+  about 65 MB after the default debug-info strip; default: `$NATIVE_RUNTIME`
+  or a sibling checkout) and its pinned
+  DXVK Native libraries in the release (`native/`,
+  `third_party/dxvk-native/lib32|lib64/`), with the DXVK and main project
+  license texts and `native/manifest.txt` (ELF lane, size, SHA-256, DXVK
+  sonames). The launcher prefers that copy over a sibling checkout and adds
+  its DXVK directory to `LD_LIBRARY_PATH`; discovery stays
+  `$ARCADEGDX_NATIVE_BINARY` → `[Native] Binary` → bundled → sibling.
+  `--dry-run` stages just this part. Tests: `tests/test_native.py`,
+  `tests/test_native_packaging.py`.
 
 
 ### Analog calibration and the NOTICE default (next release, fork)

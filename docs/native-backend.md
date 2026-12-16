@@ -38,6 +38,27 @@ is not a file, is not executable or is not an ELF, Play stops with that reason
 instead of silently starting another build. The status line in the settings
 window shows the resolved path and where it came from.
 
+### Release layout
+
+A release built with the native runtime carries it in `native/`:
+
+```text
+ArcadeGDX/
+├── native/mariokartdx-linux          # the runtime (274 MB, about 65 MB stripped)
+├── native/manifest.txt              # ELF lane, size, SHA-256, DXVK sonames
+├── third_party/dxvk-native/lib32/    # the pinned DXVK Native libraries (lib64 for x86-64)
+└── ...
+```
+
+`packaging/build-linux.sh --with-native[=PATH]` stages it (default PATH:
+`$NATIVE_RUNTIME` or a sibling `../mkdx-x64-wt/build-check32/mariokartdx-linux`;
+`--native-dxvk=DIR` overrides the libraries, debug info is stripped by default
+(`--no-native-strip` keeps it), `--dry-run` stages only this part for inspection). The runtime's RUNPATH is
+`$ORIGIN/../third_party/dxvk-native/<lane>`, so it resolves the libraries from
+the release itself; the launcher also prepends that directory to
+`LD_LIBRARY_PATH`. Without the bundle nothing changes: the same discovery runs
+from `[Native] Binary`, the environment or a sibling checkout.
+
 ## What the launcher maps
 
 The native runtime reads `ES3_*` environment variables. The launcher translates
@@ -102,7 +123,8 @@ backend (the native runtime has its own equivalents or none):
 ## Requirements
 
 - The native runtime (`mariokartdx-linux`) and its DXVK Native libraries, as
-  built or packaged by the main project.
+  built or packaged by the main project: the release's `native/` plus
+  `third_party/dxvk-native/<lane>`, or a path of your own.
 - 32-bit Vulkan drivers matching the runtime's ELF class (for a 32-bit build,
   e.g. `lib32-vulkan-radeon` / `lib32-vulkan-intel` / `lvp_icd.i686.json`) and
   SDL3.
