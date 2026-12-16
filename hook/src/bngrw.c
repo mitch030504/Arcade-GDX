@@ -4,6 +4,8 @@
 //   ReqWaitTouch  = 1 se aceitou; quando um cartão é lido chama cb(0, 0, dados[168], ctx).
 //   ReqCancel     = 1, encerra a espera.
 #include "hook.h"
+#include "card_block.h"
+#include "card_phys.h"
 #include <string.h>
 
 extern int call_cb3(void *fn, int a, int b, void *c);
@@ -27,18 +29,72 @@ static void *wait_cb[8], *wait_ctx[8];
 static volatile LONG gen[8];
 
 static void card_data(uint8_t *d) {
-    static const uint8_t base[168] = {
-        0x01,0x01,0x00,0x00,0x04,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x92,0x2E,0x58,0x32,0x00,0x00,0x00,0x00,
-        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x7F,0x5C,0x97,0x44,0xF0,0x88,0x04,0x00,0x43,0x26,0x2C,0x33,
-        0x00,0x04,0x06,0x10 };
-    memcpy(d, base, sizeof base);
+    card_block_default(d);
     char access[24], chip[40];
     GetPrivateProfileStringA("Card", "AccessCode", "30764352518498791337", access, sizeof access, g_ini);
     GetPrivateProfileStringA("Card", "ChipId", "7F5C9744F111111143262C3300040610", chip, sizeof chip, g_ini);
-    size_t cl = strlen(chip) + 1; if (cl > 0x50 - 0x2C) cl = 0x50 - 0x2C;
-    memcpy(d + 0x2C, chip, cl);
-    memcpy(d + 0x50, access, strlen(access) + 1);
-    memcpy(d + 0x78, "NBGIC6\0\0\xFA\xE9\x69\x00\xF6\x03", 14);
+    size_t cl = strlen(chip) + 1; if (cl > CARD_BLOCK_ACCESS_OFF - CARD_BLOCK_CHIP_HEX_OFF) cl = CARD_BLOCK_ACCESS_OFF - CARD_BLOCK_CHIP_HEX_OFF;
+    memcpy(d + CARD_BLOCK_CHIP_HEX_OFF, chip, cl);
+    memcpy(d + CARD_BLOCK_ACCESS_OFF, access, strlen(access) + 1);
+    memcpy(d + CARD_BLOCK_RECORD_OFF, "NBGIC6\0\0\xFA\xE9\x69\x00\xF6\x03", 14);
+}
+
+// ---------------------------------------------------------------- leitor físico
+// [Card] Reader = virtual (padrão) usa o cartão virtual acima, sem mudar nada.
+// [Card] Reader = pn53x lê um Banapassport de verdade (PN532 serial) ou o leitor
+// simulado (ReaderPort = sim[:imagem]), pelo card_phys.c portado do projeto principal.
+static int g_card_reader;                 // CARD_READER_VIRTUAL | CARD_READER_PN53X
+static CardPhysDevice *g_card_phys;
+static char g_card_phys_spec[300];
+
+static int path_absolute(const char *p) {
+    if (!p || !*p) return 0;
+    if (p[0] == '/' || p[0] == '\\') return 1;
+    if (p[1] == ':') return 1;             // C:\...
+    return 0;
+}
+// Caminhos relativos valem a partir da pasta do jogo (g_ini não é o cwd).
+static void path_resolve(const char *in, char *out, size_t n) {
+    if (!in || !*in) { out[0] = 0; return; }
+    if (path_absolute(in)) snprintf(out, n, "%s", in);
+    else snprintf(out, n, "%s%s", g_dir, in);
+}
+static void reader_port_resolve(const char *in, char *out, size_t n) {
+    if (strncmp(in, "sim:", 4) == 0) {
+        char p[260]; path_resolve(in + 4, p, sizeof p);
+        snprintf(out, n, "sim:%s", p);
+    } else {
+        snprintf(out, n, "%s", in);        // COM4, /dev/ttyUSB0: nomes de dispositivo
+    }
+}
+static void card_reader_init(void) {
+    char mode[32], port[300], keydll[300], err[CARD_PHYS_ERROR_MAX];
+    g_card_reader = CARD_READER_VIRTUAL;
+    GetPrivateProfileStringA("Card", "Reader", "virtual", mode, sizeof mode, g_ini);
+    g_card_reader = card_reader_mode_from_string(mode);
+    if (g_card_reader != CARD_READER_PN53X) return;
+#ifdef _WIN32
+    GetPrivateProfileStringA("Card", "ReaderPort", "COM4", port, sizeof port, g_ini);
+#else
+    GetPrivateProfileStringA("Card", "ReaderPort", "/dev/ttyUSB0", port, sizeof port, g_ini);
+#endif
+    GetPrivateProfileStringA("Card", "KeyDll", "", keydll, sizeof keydll, g_ini);
+    reader_port_resolve(port, g_card_phys_spec, sizeof g_card_phys_spec);
+    {
+        char keypath[300];
+        path_resolve(keydll, keypath, sizeof keypath);
+        err[0] = 0;
+        g_card_phys = card_phys_open(g_card_phys_spec, keypath[0] ? keypath : NULL, err, sizeof err);
+    }
+    if (!g_card_phys)
+        hlog("Banapass fisico: '%s' nao abriu: %s (o cartao virtual NAO e usado)", g_card_phys_spec, err);
+    else
+        hlog("Banapass fisico: %s aberto (%s)", card_phys_name(g_card_phys), card_phys_key_error(g_card_phys));
+}
+static int card_phys_block(uint8_t *d, const CardPhysCard *pc, char *err, size_t cap) {
+    char access[24];
+    GetPrivateProfileStringA("Card", "AccessOverride", "", access, sizeof access, g_ini);
+    return card_phys_build_block(pc, access[0] ? access : NULL, d, err, cap);
 }
 
 typedef struct { int unit; LONG g; } waitjob;
@@ -54,6 +110,34 @@ static DWORD WINAPI wait_thread(LPVOID p) {
     waitjob j = *(waitjob*)p; free(p);
     int tick = 0; DWORD last = GetTickCount();
     while (waiting[j.unit] && gen[j.unit] == j.g) {
+        // Leitor físico: a presencia do cartão é o toque; nada do cartão virtual entra aqui.
+        if (g_card_reader == CARD_READER_PN53X) {
+            if (j.unit == 0 && g_card_phys) {
+                CardPhysCard pc; char perr[CARD_PHYS_ERROR_MAX];
+                perr[0] = 0;
+                int rc = card_phys_poll(g_card_phys, &pc, 100, perr, sizeof perr);
+                if (rc == CARD_PHYS_OK) {
+                    uint8_t d[CARD_BLOCK_BYTES];
+                    if (card_phys_block(d, &pc, perr, sizeof perr) == CARD_PHYS_OK) {
+                        hlog("Banapass fisico: cartao %02X%02X%02X%02X (%s), geracao %d",
+                             pc.block0[0], pc.block0[1], pc.block0[2], pc.block0[3],
+                             pc.record[0] ? pc.record : "sem registro", pc.generation);
+                        InterlockedExchange(&waiting[j.unit], 0);
+                        card_armed = 0;
+                        server_notify("/mkdx/cardinserted");
+                        call_cb4(wait_cb[j.unit], 0, 0, d, wait_ctx[j.unit]);
+                        break;
+                    }
+                    hlog("Banapass fisico: bloco recusado: %s", perr);
+                } else if (rc != CARD_PHYS_NO_CARD && rc != CARD_PHYS_ERR_KEYS) {
+                    static DWORD last_err;
+                    DWORD t = GetTickCount();
+                    if (t - last_err > 2000) { last_err = t; hlog("Banapass fisico: %s", perr); }
+                }
+            }
+            Sleep(30);
+            continue;
+        }
         input_state in; input_poll(&in);
         // Um cartão lido logo que a tela começa, ou logo depois que o jogo volta de uma pausa (a
         // janela de escolha pausa o processo), é ignorado e a tela trava. Só entrega depois de
@@ -93,6 +177,8 @@ static DWORD WINAPI prompt_thread(LPVOID p) {
     for (;;) {
         Sleep(100);
         if (!card_armed) continue;
+        // Com leitor físico o toque é o cartão: a janela de escolha não abre.
+        if (g_card_reader == CARD_READER_PN53X) { card_armed = 0; continue; }
         DWORD now = GetTickCount();
         if (now - armed_at > 60000) { card_armed = 0; continue; }       // a tela do cartão não veio
         if (waiting[0] && now - armed_at > 400) {                       // o leitor está esperando o login
@@ -109,10 +195,14 @@ static DWORD WINAPI prompt_thread(LPVOID p) {
 
 int __stdcall BngRwInit(void) {
     hlog("BngRwInit"); insert_requested();
+    card_reader_init();
     CloseHandle(CreateThread(NULL, 0, prompt_thread, NULL, 0, NULL));
     return 0;
 }
-void __stdcall BngRwFin(void) { hlog("BngRwFin"); }
+void __stdcall BngRwFin(void) {
+    hlog("BngRwFin");
+    if (g_card_phys) { card_phys_close(g_card_phys); g_card_phys = NULL; }
+}
 int __stdcall BngRwAttach(int a, char *b, int c, int d, void *cb, void *arg) {
     hlog("BngRwAttach(%d, %s, %d, %d)", a, b ? b : "", c, d);
     async_cb(cb, arg); return 1;

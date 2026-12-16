@@ -38,7 +38,8 @@ cards that keep your progress, controller setup in a window, and the English fan
   `[Options] PromoItems = 0` to unlock only the codes you actually show to the camera.
 - 💳 **Offline Banapass.** A local server (127.0.0.1 only) answers the game the way the Banapassport
   servers did. Each card is a file with its own player name, unlocks and progress; nothing goes
-  to the internet and no real card is copied or faked.
+  to the internet and no real card is copied or faked. A physical PN532/PN53x reader is optional
+  (`[Card] Reader = pn53x`), with a simulated reader for tests: [docs/banapass-reader.md](docs/banapass-reader.md).
 - 🪪 **Pick your card when the game asks.** A window opens (the game pauses) to use, create or
   delete a card, or play as a guest — with the keyboard, the mouse or a controller.
 - 👥 **Clone battles (experimental).** Each Banapass card can record one clone

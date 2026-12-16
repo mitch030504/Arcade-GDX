@@ -158,6 +158,20 @@ EN = {
     "O leitor de controles ainda não iniciou. Aguarde alguns segundos.":
         "The controller reader hasn't started yet. Wait a few seconds.",
     # Banapass tab
+    "Leitor físico (opcional)": "Physical reader (optional)",
+    "Virtual (o cartão escolhido aqui)": "Virtual (the card picked here)",
+    "PN53x (leitor USB ou simulado)": "PN53x (USB or simulated reader)",
+    "Leitor de cartão": "Card reader",
+    "Porta do leitor": "Reader port",
+    "DLL original do bngrw (chaves de geração, opcional)":
+        "Original bngrw DLL (generation keys, optional)",
+    "Chaves": "Keys",
+    "sim = leitor simulado · sim:arquivo = imagem MIFARE · COM4 = leitor USB. "
+    "Com o leitor físico, encoste o cartão quando o jogo pedir.":
+        "sim = simulated reader · sim:file = MIFARE image · COM4 = USB reader. "
+        "With the physical reader, tap the card when the game asks.",
+    "Leitor de cartão salvo (vale na próxima vez que o jogo abrir).":
+        "Card reader saved (it applies the next time the game starts).",
     "Cada cartão é um <b>arquivo</b> (pasta <code>recompdata/cards</code>) com o seu próprio "
     "jogador e progresso, guardados pelo servidor local que o <b>▶ Jogar</b> liga junto com o jogo "
     "(nada é enviado para a internet). Escolha o cartão ativo e, quando o jogo pedir o Banapass, "

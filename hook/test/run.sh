@@ -20,6 +20,7 @@ $CC -O2 -Wall -Wextra -o "$OUT/qr_test" src/qr.c test/qr_fixture.c test/qr_test.
 $CC -O2 -Wall -Wextra -o "$OUT/analog_cal_test" src/analog_cal.c test/analog_cal_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/boot_seq_test" src/boot_seq.c test/boot_seq_test.c
 $CC -O2 -Wall -Wextra -I src -o "$OUT/boot_probe_test" src/boot_probe_logic.c test/boot_probe_test.c
+$CC -O2 -Wall -Wextra -I src -o "$OUT/card_phys_test" src/card_phys.c src/card_block.c test/card_phys_test.c
 
 "$OUT/ffb_map_test"
 "$OUT/ffb_logic_test"
@@ -34,4 +35,5 @@ $CC -O2 -Wall -Wextra -I src -o "$OUT/boot_probe_test" src/boot_probe_logic.c te
 "$OUT/analog_cal_test"
 "$OUT/boot_seq_test"
 "$OUT/boot_probe_test"
+"$OUT/card_phys_test"
 echo "hook/test: all host tests passed"

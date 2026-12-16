@@ -570,6 +570,28 @@ class BanapassTab(QWidget):
         act.addWidget(self.b_use); act.addWidget(self.b_insert)
         right.addLayout(act)
         self.active_l = QLabel(); self.active_l.setWordWrap(True); right.addWidget(self.active_l)
+        # Leitor físico (opcional): virtual = o cartão acima · pn53x = PN532/leitor simulado
+        phys = QGroupBox(tx("Leitor físico (opcional)")); pl = QGridLayout(phys)
+        self.reader = QComboBox()
+        self.reader.addItem(tx("Virtual (o cartão escolhido aqui)"), "virtual")
+        self.reader.addItem(tx("PN53x (leitor USB ou simulado)"), "pn53x")
+        cur = str(self.win.cfg.get("Card", "Reader", fallback="virtual")).strip().lower()
+        self.reader.setCurrentIndex(max(0, self.reader.findData(cur)))
+        self.reader.currentIndexChanged.connect(self.reader_changed)
+        pl.addWidget(QLabel(tx("Leitor de cartão")), 0, 0); pl.addWidget(self.reader, 0, 1)
+        self.reader_port = QLineEdit(str(self.win.cfg.get("Card", "ReaderPort", fallback="")))
+        self.reader_port.setPlaceholderText("COM4" if paths.WINDOWS else "/dev/ttyUSB0")
+        self.reader_port.editingFinished.connect(self.reader_changed)
+        pl.addWidget(QLabel(tx("Porta do leitor")), 1, 0); pl.addWidget(self.reader_port, 1, 1)
+        self.reader_key = QLineEdit(str(self.win.cfg.get("Card", "KeyDll", fallback="")))
+        self.reader_key.setPlaceholderText(tx("DLL original do bngrw (chaves de geração, opcional)"))
+        self.reader_key.editingFinished.connect(self.reader_changed)
+        pl.addWidget(QLabel(tx("Chaves")), 2, 0); pl.addWidget(self.reader_key, 2, 1)
+        note = QLabel(tx("sim = leitor simulado · sim:arquivo = imagem MIFARE · COM4 = leitor USB. "
+                         "Com o leitor físico, encoste o cartão quando o jogo pedir."))
+        note.setWordWrap(True); note.setStyleSheet("color:#aaa")
+        pl.addWidget(note, 3, 0, 1, 2)
+        right.addWidget(phys)
         srv = QGroupBox(tx("Servidor local (últimas mensagens)")); sl = QVBoxLayout(srv)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(400)
         self.log.setStyleSheet("font-family:monospace; font-size:11px;")
@@ -727,6 +749,19 @@ class BanapassTab(QWidget):
         self.win._card_dirty = True
         self.win.save()
         self.win.status.setText("💳 " + tx("Cartão encostado — vale na próxima vez que o jogo pedir o Banapass."))
+
+    def reader_changed(self):
+        """[Card] Reader/ReaderPort/KeyDll: virtual (padrão) ou o leitor físico PN53x."""
+        cfg = self.win.cfg
+        if not cfg.has_section("Card"): cfg.add_section("Card")
+        cfg.set("Card", "Reader", self.reader.currentData())
+        for key, edit in (("ReaderPort", self.reader_port), ("KeyDll", self.reader_key)):
+            v = edit.text().strip()
+            if v: cfg.set("Card", key, v)
+            else: cfg.remove_option("Card", key)
+        self.win._card_dirty = True
+        self.win.save()
+        self.win.status.setText("✔ " + tx("Leitor de cartão salvo (vale na próxima vez que o jogo abrir)."))
 
     def export_card(self):
         c = self.sel()

@@ -20,7 +20,8 @@
 - Loader (`bngrw.dll`) que emula a placa JVS, a placa do volante, o leitor Banapass, o dongle e a
   rede da loja.
 - **Banapass offline:** um servidor local (só 127.0.0.1) guarda o progresso. Cada cartão é um
-  arquivo.
+  arquivo. Um leitor físico PN532/PN53x é opcional (`[Card] Reader = pn53x`), com leitor
+  simulado para testes: [docs/banapass-reader.md](docs/banapass-reader.md).
 - **Janela de escolha do cartão** quando o jogo pede o Banapass (o jogo fica pausado): usar, criar,
   apagar ou jogar sem cartão.
 - **Start + Select pausa** e pergunta se você quer continuar ou salvar e sair.
