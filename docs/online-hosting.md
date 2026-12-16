@@ -90,7 +90,13 @@ machine:
 [Account]
 ServiceUrl = http://YOUR.PUBLIC.IP:8080
 CardSync = 1        ; 0 = no automatic network in play (default)
+; CACert = /path/to/ca.crt   ; only for a private/self-signed TLS certificate
 ```
+
+With TLS, keep the URL `https://…`: the client always verifies the
+certificate. A privately signed certificate needs `[Account] CACert` (or the
+CA installed in the system store, or `SSL_CERT_FILE`); it never falls back to
+an unverified connection.
 
 The bearer token stays in `<data>/identity.token.json` (0600) on the player
 machine; the service stores only token digests and card documents, never a

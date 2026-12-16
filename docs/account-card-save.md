@@ -12,7 +12,9 @@ service, and it makes no interoperability claim.
   session hooks).
 - Tests: `tests/test_account_sync.py` (8 integration cases) plus
   `tests/test_identity.py`; full fork suite 262 tests OK.
-- Config: `[Account] ServiceUrl`, `[Account] CardSync` in `mkdxhook.ini`.
+- Config: `[Account] ServiceUrl`, `[Account] CardSync`, `[Account] CACert` in
+  `mkdxhook.ini` (also editable in the settings window, tab
+  **☁ Conta e sincronização**).
 
 ## 1. What moves
 
@@ -120,6 +122,44 @@ before the world seat resolves its OnlineName) and uploads it after the game
 exits.  Without the opt-in, a service URL and a stored token, no network is
 attempted.  A sync failure is printed and never blocks play.
 
+### Settings window
+
+`run.py --config` → tab **☁ Conta e sincronização** (`AccountSyncTab` in
+`agdx/config.py`) edits the same settings without the CLI:
+
+| Control | What it does |
+|---|---|
+| *URL do serviço* | `[Account] ServiceUrl` (saved when the field is committed). |
+| *Sincronizar o cartão ativo ao entrar e sair do jogo (CardSync)* | `[Account] CardSync`; off by default. |
+| *CA do serviço (PEM)* + *Procurar…* | `[Account] CACert`; empty = system trust. |
+| *Conta* / *PIN* / *Entrar* / *Criar conta* | Login or account creation; the bearer token goes to `<data>/identity.token.json` (0600) and is never shown, put in the INI or put in a card. |
+| *Apagar token guardado* | Removes that token file (logout). |
+| Status block | Opt-in state, service, CA, token presence + account id, active card, local card revision, last synced revision/time, remote revision once checked, and the conflict state. |
+| *Verificar serviço* | Reads the account's card-save revision from the service (no card change). |
+| *Enviar (push)* / *Baixar (pull)* | Confirmation first, then the same `sync_push`/`sync_pull` as the CLI in a worker thread with a progress dialog and an error/conflict dialog. *Forçar o pull* is the CLI's `--force`. |
+
+The token is only ever displayed as "stored/not stored" (plus the public
+account id); the PIN field is a password field and is cleared after use.
+
+### TLS trust
+
+The client keeps certificate verification on.  By default it uses Python's
+trust store: the OS CA bundle, or `SSL_CERT_FILE`/`SSL_CERT_DIR` when set.
+For a service with a private CA (the deployed test service uses a self-signed
+CA) either:
+
+- set `[Account] CACert = /path/to/ca.crt` (or `ARCADEGDX_ACCOUNT_CA`, or the
+  settings window's *CA do serviço* field), or
+- install the CA in the system store (for example
+  `sudo cp ca.crt /usr/local/share/ca-certificates/mkdx-card-sync.crt &&
+  sudo update-ca-certificates`), or
+- export `SSL_CERT_FILE=/path/to/ca.crt` for the process.
+
+`CACert` is a public certificate, not a credential; the bearer token stays in
+the separate 0600 file.  Without trust the request fails with
+`CERTIFICATE_VERIFY_FAILED` (exit 3) instead of silently disabling
+verification.
+
 ## 5. Security and local behavior
 
 - The token lives only in `<data>/identity.token.json` (0600), never in a
@@ -135,11 +175,15 @@ attempted.  A sync failure is printed and never blocks play.
 Proven here: two-host save/fetch over a real local HTTP service; guest
 `/player/getData` reply equality at the JSON level; conflict + idempotent
 replay; account-scoped tokens; service restart persistence; pull refusal and
-forced backup; opt-in defaults with no network.  A manual run of
-`identity serve` plus the two-host client passed outside the unit tests.
+forced backup; opt-in defaults with no network; `[Account]` settings
+persistence and `sync-status`/`sync-config` CLI; the settings-window controls,
+status/conflict display and token never being shown (offscreen Qt tests);
+and `CACert` trust against the deployed TLS test service (with no CA the
+request is refused with `CERTIFICATE_VERIFY_FAILED`).
 
 Remaining: a physical two-machine run with the real game (the test simulates
-hosts with two data folders), TLS/reverse-proxy deployment for a public
-service, and any real guest-visible proof beyond the JSON-level server reply.
+hosts with two data folders), a production CA and public deployment (both
+operator-side: the current endpoint is a test deployment with a self-signed
+CA), and any real guest-visible proof beyond the JSON-level server reply.
 This is not TeknoParrot's account/Card Saving Online, not Namco All.Net or
 AMAuthd, and it adds no guest field or route.

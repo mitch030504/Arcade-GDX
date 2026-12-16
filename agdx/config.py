@@ -5,13 +5,13 @@ Lê os controles exatamente como o jogo vê (XInput + joysticks winmm) através 
 mkdxinput.exe rodando no mesmo prefixo Wine, e grava a seção [Bindings] do mkdxhook.ini.
 O jogo recarrega o arquivo sozinho, então dá para trocar controles com o jogo aberto.
 """
-import configparser, json, os, random, shutil, subprocess, sys, time
+import configparser, json, os, random, shutil, subprocess, sys, threading, time
 
 from PySide6.QtCore import QEvent, QObject, QProcessEnvironment, Qt, QProcess, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPalette
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
                                QRadioButton, QScrollArea, QSlider, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
                                QWidget, QButtonGroup, QSizePolicy)
 
@@ -821,6 +821,460 @@ class BanapassTab(QWidget):
             self.reload()
 
 
+SYNC_PHASE_TEXT = {
+    "disabled": "Sincronização automática desligada (CardSync = 0).",
+    "no-service": "Sem URL do serviço.",
+    "no-token": "Sem token guardado: entre na conta.",
+    "token-other-service": "O token guardado é de outro serviço: entre de novo.",
+    "never-synced": "Este cartão ainda não foi sincronizado.",
+    "local-changes": "Há mudanças locais ainda não enviadas (push).",
+    "remote-ahead": "O serviço tem uma revisão mais nova (pull).",
+    "remote-behind": "O serviço está numa revisão anterior à última vista (restaurado?).",
+    "remote-empty": "O serviço não tem cartão salvo para esta conta (envie com push).",
+    "conflict": "Conflito: o serviço e o cartão local mudaram desde a última sincronização.",
+    "in-sync": "Sem mudanças conhecidas desde a última sincronização.",
+}
+
+
+class AccountSyncTab(QWidget):
+    """Conta e sincronização (C3): opt-in account service and fork-card sync.
+
+    The bearer token is written only to <data>/identity.token.json (0600) by
+    agdx.identity; this tab shows whether one exists, never the token itself,
+    and keeps it out of mkdxhook.ini and the card files.
+    """
+
+    finished = Signal(object, object)      # (result, error) from the worker thread
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.busy = False
+        self.progress = None
+        self.remote = None                 # last card-save reply seen (or {"revision": None})
+        self.remote_checked = False
+        root = QVBoxLayout(self)
+        info = QLabel(tx(
+            "Conta e sincronização do cartão (C3), opcional e desligada por padrão. "
+            "O token fica só em <code>identity.token.json</code> (0600) neste computador: "
+            "ele nunca é mostrado aqui, nem gravado no <code>mkdxhook.ini</code> ou no cartão. "
+            "Este é o serviço próprio do fork, não a conta do TeknoParrot nem a All.Net da Namco."))
+        info.setWordWrap(True)
+        root.addWidget(info)
+        scroll = QScrollArea(); scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        inner = QWidget(); il = QVBoxLayout(inner)
+
+        sg = QGroupBox(tx("Serviço")); sl = QGridLayout(sg)
+        # The fields edit the INI; the status block below shows what is in
+        # effect (the env overrides can still win at runtime).
+        self.service = QLineEdit(idmod.read_ini_value(INI, "Account", "ServiceUrl"))
+        self.service.setObjectName("account_service")
+        self.service.setPlaceholderText("http://127.0.0.1:8080 · https://servidor:18443")
+        self.service.setToolTip(tx("ARCADEGDX_ACCOUNT_SERVICE sobrepõe este valor em execução."))
+        self.service.editingFinished.connect(self.save_settings)
+        sl.addWidget(QLabel(tx("URL do serviço")), 0, 0)
+        sl.addWidget(self.service, 0, 1, 1, 2)
+        self.card_sync = QCheckBox(tx("Sincronizar o cartão ativo ao entrar e sair do jogo (CardSync)"))
+        self.card_sync.setObjectName("account_card_sync")
+        self.card_sync.setToolTip(tx(
+            "Desligado por padrão: sem esta opção o jogo nunca usa a rede. "
+            "Precisa da URL, de um token guardado e de um cartão ativo."))
+        self.card_sync.setChecked(idmod.card_sync_enabled(INI))
+        self.card_sync.toggled.connect(self.save_settings)
+        sl.addWidget(self.card_sync, 1, 0, 1, 3)
+        self.ca_file = QLineEdit(idmod.read_ini_value(INI, "Account", "CACert"))
+        self.ca_file.setObjectName("account_ca_cert")
+        self.ca_file.setPlaceholderText(tx("vazio = confiança do sistema (CA do SO ou SSL_CERT_FILE)"))
+        self.ca_file.setToolTip(tx("ARCADEGDX_ACCOUNT_CA sobrepõe este valor em execução."))
+        self.ca_file.editingFinished.connect(self.save_settings)
+        b_ca = QPushButton(tx("Procurar…")); b_ca.clicked.connect(self.browse_ca)
+        sl.addWidget(QLabel(tx("CA do serviço (PEM)")), 2, 0)
+        sl.addWidget(self.ca_file, 2, 1); sl.addWidget(b_ca, 2, 2)
+        ca_note = QLabel(tx(
+            "Servidor com certificado autoassinado: aponte para o ca.crt dele "
+            "(ou instale a CA no sistema e deixe vazio)."))
+        ca_note.setWordWrap(True); ca_note.setStyleSheet("color:#aaa")
+        sl.addWidget(ca_note, 3, 0, 1, 3)
+        il.addWidget(sg)
+
+        ag = QGroupBox(tx("Conta no serviço")); al = QGridLayout(ag)
+        self.account = QLineEdit()
+        self.account.setObjectName("account_name")
+        self.account.setPlaceholderText(tx("nome da conta ou acct_…"))
+        self.pin = QLineEdit()
+        self.pin.setObjectName("account_pin")
+        self.pin.setEchoMode(QLineEdit.Password)
+        self.pin.setPlaceholderText(tx("PIN (opcional)"))
+        self.pin.returnPressed.connect(self.login)
+        b_login = QPushButton(tx("Entrar")); b_login.clicked.connect(self.login)
+        b_create = QPushButton(tx("Criar conta")); b_create.clicked.connect(self.create_account)
+        b_logout = QPushButton(tx("Apagar token guardado")); b_logout.clicked.connect(self.logout)
+        al.addWidget(QLabel(tx("Conta")), 0, 0); al.addWidget(self.account, 0, 1)
+        al.addWidget(QLabel(tx("PIN")), 1, 0); al.addWidget(self.pin, 1, 1)
+        al.addWidget(b_login, 2, 0); al.addWidget(b_create, 2, 1); al.addWidget(b_logout, 2, 2)
+        self.account_state = QLabel(); self.account_state.setWordWrap(True)
+        self.account_state.setObjectName("account_token_state")
+        al.addWidget(self.account_state, 3, 0, 1, 3)
+        il.addWidget(ag)
+
+        yg = QGroupBox(tx("Sincronização do cartão")); yl = QVBoxLayout(yg)
+        self.status_label = QLabel(); self.status_label.setWordWrap(True)
+        self.status_label.setObjectName("account_sync_status")
+        self.status_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        yl.addWidget(self.status_label)
+        row = QHBoxLayout()
+        b_refresh = QPushButton("🔄 " + tx("Verificar serviço")); b_refresh.clicked.connect(self.check_remote)
+        self.b_push = QPushButton("⬆ " + tx("Enviar (push)")); self.b_push.clicked.connect(self.push)
+        self.b_pull = QPushButton("⬇ " + tx("Baixar (pull)")); self.b_pull.clicked.connect(self.pull)
+        row.addWidget(b_refresh); row.addWidget(self.b_push); row.addWidget(self.b_pull)
+        yl.addLayout(row)
+        self.force = QCheckBox(tx("Forçar o pull (substitui o cartão local; backup antes)"))
+        self.force.setObjectName("account_force_pull")
+        yl.addWidget(self.force)
+        il.addWidget(yg)
+        il.addStretch(1)
+        scroll.setWidget(inner)
+        root.addWidget(scroll, 1)
+        self.login_btns = [b_login, b_create, b_logout]
+        self.sync_btns = [b_refresh, self.b_push, self.b_pull]
+        self.finished.connect(self._on_finished)
+        self.refresh()
+
+    # ------------------------------------------------------------ state
+    def _store(self):
+        return idmod.token_store_path(paths.DATA)
+
+    def _active_access(self):
+        return str(self.win.cfg.get("Card", "AccessCode", fallback="") or "")
+
+    def _service(self):
+        return self.service.text().strip().rstrip("/")
+
+    def _status(self):
+        return idmod.sync_status(ini_path=INI, cards_dir=CARDS, data_dir=paths.DATA,
+                                 access_code=self._active_access())
+
+    def _token(self, service):
+        doc = idmod.load_token_store(self._store())
+        token = str(doc.get("token") or "")
+        if not token:
+            self._error(tx("Conta"), tx("Sem token guardado: entre na conta primeiro."))
+            return ""
+        if str(doc.get("service") or "").rstrip("/") != service.rstrip("/"):
+            self._error(tx("Conta"), tx("O token guardado é de outro serviço: entre de novo."))
+            return ""
+        return token
+
+    def refresh(self, *_):
+        st = self._status()
+        phase = idmod.sync_phase(st, self.remote if self.remote_checked else None)
+        remote = "?"
+        if self.remote_checked:
+            rev = (self.remote or {}).get("revision")
+            remote = "—" if rev is None else str(rev)
+        lines = [
+            f"{tx('Ativação')}: {tx('ligada') if st['enabled'] else tx('desligada')}",
+            f"{tx('Serviço')}: {st['service'] or '—'}",
+            f"{tx('CA do serviço')}: {st['ca_file'] or tx('confiança do sistema')}",
+            f"{tx('Token')}: {tx('guardado') if st['token_stored'] else tx('não guardado')}"
+            + (f" ({st['token_account_id']})" if st["token_account_id"] else ""),
+            f"{tx('Cartão ativo')}: {st['card_name'] or '—'} ({st['access_code'] or '—'})",
+            f"{tx('Revisão local do cartão')}: {st['local_revision'] if st['local_revision'] is not None else '—'}",
+            f"{tx('Última revisão sincronizada')}: "
+            f"{st['last_revision'] if st['last_revision'] is not None else '—'}"
+            + (f" · {fmt_time(st['last_synced_at'])}" if st["last_synced_at"] else ""),
+            f"{tx('Revisão no serviço')}: {remote}",
+            f"{tx('Estado')}: {tx(SYNC_PHASE_TEXT[phase])}",
+        ]
+        self.status_label.setText("<br>".join(lines))
+        self.account_state.setText(
+            tx("Token: guardado ({account})", account=st["token_account_id"] or "?")
+            if st["token_stored"] else tx("Token: não guardado"))
+        return st
+
+    def save_settings(self, *_):
+        cfg = self.win.cfg
+        if not cfg.has_section("Account"):
+            cfg.add_section("Account")
+        service = self._service()
+        if service: cfg.set("Account", "ServiceUrl", service)
+        else: cfg.remove_option("Account", "ServiceUrl")
+        cfg.set("Account", "CardSync", "1" if self.card_sync.isChecked() else "0")
+        ca = self.ca_file.text().strip()
+        if ca: cfg.set("Account", "CACert", os.path.expanduser(ca))
+        else: cfg.remove_option("Account", "CACert")
+        self.win.save()
+        self.refresh()
+
+    def browse_ca(self):
+        start = os.path.dirname(self.ca_file.text().strip()) or HOME
+        path, _ = QFileDialog.getOpenFileName(
+            self, tx("CA do serviço"), start,
+            tx("Certificados") + " (*.pem *.crt *.cer);;* (*)")
+        if path:
+            self.ca_file.setText(path)
+            self.save_settings()
+
+    # ------------------------------------------------------------ account
+    @staticmethod
+    def _remember_token(store, service, reply):
+        if not isinstance(reply, dict) or not reply.get("token"):
+            raise idmod.RemoteError(0, {"error": "login reply has no token"})
+        ident = reply.get("identity") or {}
+        expires = reply.get("expires_at")
+        try:
+            expires = int(expires or 0)
+        except (TypeError, ValueError):
+            expires = 0
+        idmod.save_token_store(store, service=service,
+                               account_id=str(ident.get("account_id") or ""),
+                               token=str(reply["token"]), expires_at=expires)
+        return {"identity": ident, "expires_at": expires}
+
+    def _login_worker(self, service, identifier, pin, ca):
+        client = idmod.RemoteClient(service, ca_file=ca)
+        return self._remember_token(self._store(), client.service,
+                                    client.login(identifier, pin))
+
+    def login(self):
+        service = self._service()
+        identifier = self.account.text().strip()
+        if not service:
+            self._error(tx("Conta"), tx("Preencha a URL do serviço.")); return
+        if not identifier:
+            self._error(tx("Conta"), tx("Digite o nome ou o id da conta.")); return
+        pin, ca = self.pin.text(), self.ca_file.text().strip()
+        self._run(tx("Entrando na conta…"),
+                  lambda: self._login_worker(service, identifier, pin, ca))
+
+    def _create_worker(self, service, name, pin, ca):
+        client = idmod.RemoteClient(service, ca_file=ca)
+        created = client.create_account(name, pin)
+        account = str(created.get("account_id") or "") if isinstance(created, dict) else ""
+        out = self._remember_token(self._store(), client.service,
+                                   client.login(account or name, pin))
+        out["account"] = created
+        return out
+
+    def create_account(self):
+        service = self._service()
+        name = self.account.text().strip()
+        if not service:
+            self._error(tx("Conta"), tx("Preencha a URL do serviço.")); return
+        if not name:
+            self._error(tx("Conta"), tx("Digite o nome da nova conta.")); return
+        pin, ca = self.pin.text(), self.ca_file.text().strip()
+        self._run(tx("Criando a conta…"),
+                  lambda: self._create_worker(service, name, pin, ca))
+
+    def logout(self):
+        if not self._confirm(tx("Apagar token"),
+                             tx("Apagar o token guardado deste computador? "
+                                "Você terá de entrar de novo para sincronizar.")):
+            return
+        try:
+            removed = idmod.clear_token_store(self._store())
+        except idmod.IdentityError as exc:
+            self._error(tx("Conta"), str(exc)); return
+        self.remote = None; self.remote_checked = False
+        self._info(tx("Conta"), tx("Token apagado.") if removed else tx("Nenhum token guardado."))
+        self.refresh()
+
+    # ------------------------------------------------------------ sync
+    def _remote_worker(self, service, token, account, ca):
+        client = idmod.RemoteClient(service, token=token, ca_file=ca)
+        try:
+            return {"remote": client.card_save(account)}
+        except idmod.RemoteError as exc:
+            if exc.status == 404:
+                return {"remote": {"revision": None}}
+            raise
+
+    def check_remote(self):
+        service = self._service()
+        if not service:
+            self._error(tx("Sincronização"), tx("Preencha a URL do serviço.")); return
+        token = self._token(service)
+        if not token:
+            return
+        account = str(idmod.load_token_store(self._store()).get("account_id") or "")
+        if not account:
+            self._error(tx("Conta"), tx("O token guardado não tem id de conta: entre de novo.")); return
+        ca = self.ca_file.text().strip()
+        self._run(tx("Consultando o serviço…"),
+                  lambda: self._remote_worker(service, token, account, ca))
+
+    def push(self):
+        service = self._service()
+        if not service:
+            self._error(tx("Sincronização"), tx("Preencha a URL do serviço.")); return
+        access = self._active_access()
+        if not access:
+            self._error(tx("Sincronização"), tx("Escolha um cartão ativo na aba Banapass.")); return
+        token = self._token(service)
+        if not token:
+            return
+        st = self._status()
+        expected = st["last_revision"]
+        if not self._confirm(
+                tx("Enviar o cartão"),
+                tx("Enviar o cartão ativo “{name}” ({code}) para {service}?\n\n"
+                   "Revisão esperada no serviço: {rev}. O serviço guarda as revisões anteriores.",
+                   name=st["card_name"] or "?", code=access, service=service,
+                   rev=("—" if expected is None else expected))):
+            return
+        ca, cards = self.ca_file.text().strip(), CARDS
+        self._run(tx("Enviando o cartão…"),
+                  lambda: idmod.sync_push(cards, access, service, token,
+                                          expected_revision=expected, ca_file=ca))
+
+    def pull(self):
+        service = self._service()
+        if not service:
+            self._error(tx("Sincronização"), tx("Preencha a URL do serviço.")); return
+        token = self._token(service)
+        if not token:
+            return
+        st = self._status()
+        extra = ""
+        if st["local_changed"]:
+            extra = "\n\n" + tx("Atenção: há mudanças locais não sincronizadas; "
+                                "sem “Forçar” o pull é recusado.")
+        if not self._confirm(
+                tx("Baixar o cartão"),
+                tx("Baixar a revisão mais nova do serviço e substituir o cartão local {code}?\n\n"
+                   "O cartão local é copiado para cards/backup antes de ser substituído.",
+                   code=st["access_code"] or "?") + extra):
+            return
+        ca, cards, force = self.ca_file.text().strip(), CARDS, self.force.isChecked()
+        access = st["access_code"]
+        self._run(tx("Baixando o cartão…"),
+                  lambda: idmod.sync_pull(cards, service, token, access_code=access,
+                                          force=force, ca_file=ca))
+
+    # ------------------------------------------------------------ worker
+    def _run(self, label, fn):
+        if self.busy:
+            return
+        self.busy = True
+        self._set_busy(True)
+        self.progress = QProgressDialog(tx(label), "", 0, 0, self)
+        self.progress.setWindowTitle(tx("Conta e sincronização"))
+        self.progress.setCancelButton(None)
+        self.progress.setMinimumDuration(0)
+        self.progress.setWindowModality(Qt.WindowModal)
+        self.progress.show()
+
+        def work():
+            try:
+                result, error = fn(), None
+            except Exception as exc:          # shown to the user; never raised in the thread
+                result, error = None, exc
+            try:
+                self.finished.emit(result, error)
+            except RuntimeError:
+                pass                          # the window closed while the worker ran
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _set_busy(self, busy):
+        for b in self.login_btns + self.sync_btns:
+            b.setEnabled(not busy)
+
+    def _on_finished(self, result, error):
+        self.busy = False
+        if self.progress is not None:
+            self.progress.close()
+            self.progress = None
+        self._set_busy(False)
+        self.pin.clear()
+        if error is not None:
+            self._handle_error(error)
+        elif isinstance(result, dict):
+            self._handle_result(result)
+        self.refresh()
+
+    def _handle_result(self, result):
+        if "remote" in result:
+            remote = result.get("remote")
+            self.remote = remote if isinstance(remote, dict) else {}
+            self.remote_checked = True
+            return
+        if "account" in result:
+            created = result.get("account") or {}
+            self._info(tx("Conta"), tx("Conta criada: {account}.",
+                                       account=created.get("account_id") or "?"))
+            self.remote = None; self.remote_checked = False
+            return
+        if "identity" in result:
+            ident = result.get("identity") or {}
+            self._info(tx("Conta"), tx("Conectado à conta {account}.",
+                                       account=ident.get("account_id") or "?"))
+            self.remote = None; self.remote_checked = False
+            return
+        if result.get("pushed"):
+            rev = result.get("revision")
+            self.remote = {"revision": rev}; self.remote_checked = True
+            self._info(tx("Sincronização"),
+                       tx("Nada mudou: o serviço já tinha esta revisão {rev}.", rev=rev)
+                       if result.get("idempotent")
+                       else tx("Cartão enviado: revisão {rev}.", rev=rev))
+            return
+        if "pulled" in result:
+            if result.get("pulled"):
+                self.remote = {"revision": result.get("revision")}
+                self.remote_checked = True
+                self._info(tx("Sincronização"),
+                           tx("Cartão baixado: revisão {rev}.", rev=result.get("revision")))
+            else:
+                self._info(tx("Sincronização"),
+                           tx("Nada a baixar: {reason}.", reason=result.get("reason") or "?"))
+
+    def _handle_error(self, error):
+        if isinstance(error, idmod.RemoteError):
+            payload = error.payload
+            message = payload
+            if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                message = payload["error"].get("error") or payload["error"].get("code") or payload
+            if error.status == 409:
+                rev = None
+                if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                    rev = payload["error"].get("current_revision")
+                if rev is not None:
+                    self.remote = {"revision": rev}; self.remote_checked = True
+                self._error(tx("Conflito de sincronização"),
+                            tx("O serviço está noutra revisão ({rev}) e recusou a gravação.\n\n"
+                               "Use “Baixar (pull)” para trazer a revisão do serviço (com backup) "
+                               "ou envie de novo depois de resolver as mudanças locais.",
+                               rev=("?" if rev is None else rev)))
+            elif error.status in (401, 403):
+                self._error(tx("Conta"), tx("Token inválido ou de outra conta: entre de novo."))
+            elif error.status == 404:
+                self._error(tx("Sincronização"),
+                            tx("O serviço não tem cartão salvo para esta conta."))
+            else:
+                hint = ""
+                if "CERTIFICATE_VERIFY_FAILED" in str(message):
+                    hint = "\n\n" + tx("Certificado não confiável: aponte a “CA do serviço” para o "
+                                      "ca.crt do servidor ou instale a CA no sistema.")
+                self._error(tx("Serviço indisponível"),
+                            tx("Não foi possível falar com o serviço: {error}", error=message) + hint)
+        elif isinstance(error, idmod.IdentityError):
+            self._error(tx("Sincronização"), str(error))
+        else:
+            self._error(tx("Sincronização"), f"{type(error).__name__}: {error}")
+
+    def _confirm(self, title, text):
+        return QMessageBox.question(self, title, text) == QMessageBox.Yes
+
+    def _error(self, title, text):
+        QMessageBox.warning(self, title, text)
+
+    def _info(self, title, text):
+        QMessageBox.information(self, title, text)
+
+
 class CloneTab(QWidget):
     """Clone battles (E7): local mkdx-clone/1 records, one per Banapass card.
 
@@ -1404,6 +1858,8 @@ class MainWindow(QMainWindow):
         self.status = QLabel(""); btns.addWidget(self.status, 1)
         self.banapass = BanapassTab(self)
         self.tabs.addTab(self.banapass, "💳 Banapass")
+        self.account = AccountSyncTab(self)
+        self.tabs.addTab(self.account, "☁ " + tx("Conta e sincronização"))
         self.clone_tab = CloneTab(self)
         self.tabs.addTab(self.clone_tab, "👥 " + tx("Batalhas de clone"))
         b_def = QPushButton(tx("Restaurar padrão")); b_def.clicked.connect(self.defaults)
@@ -1436,7 +1892,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network", "Clone", "Chat", "Voice"):
+        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network", "Clone", "Chat", "Voice", "Account"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):
@@ -1485,6 +1941,17 @@ class MainWindow(QMainWindow):
                 value = edit.text().strip().upper()
                 if value:                      # blank keeps the INI value/default
                     self.cfg.set(section, key, value)
+        if hasattr(self, "account"):
+            # [Account]: opt-in service + CA path only; the token lives in
+            # <data>/identity.token.json (0600) and is never written here.
+            if not self.cfg.has_section("Account"): self.cfg.add_section("Account")
+            service = self.account.service.text().strip().rstrip("/")
+            if service: self.cfg.set("Account", "ServiceUrl", service)
+            else: self.cfg.remove_option("Account", "ServiceUrl")
+            self.cfg.set("Account", "CardSync", "1" if self.account.card_sync.isChecked() else "0")
+            ca = self.account.ca_file.text().strip()
+            if ca: self.cfg.set("Account", "CACert", os.path.expanduser(ca))
+            else: self.cfg.remove_option("Account", "CACert")
         if hasattr(self, "v_mode"):
             if not self.cfg.has_section("Video"): self.cfg.add_section("Video")
             self.cfg.set("Video", "FpsLimit", "60" if self.v_limit.isChecked() else "0")

@@ -121,6 +121,13 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   progress without `--force` (a replaced card is backed up first). Two-host integration test:
   `tests/test_account_sync.py` (save on A, fetch on B, guest-visible `/player/getData` progress
   restored). Not TeknoParrot Card Saving Online and no TP interop.
+- **Account sync in the settings window**: **Controls & Banapass → ☁ Conta e sincronização** edits
+  `[Account] ServiceUrl` / `CardSync` / `CACert`, logs in or creates the account, shows the sync
+  state (local/last/remote revision, conflict) and runs push/pull with confirmation, a progress
+  dialog and an error dialog. The token is only reported as stored/not stored; it stays in
+  `<data>/identity.token.json` (0600). `CACert` is the public CA bundle for a self-signed TLS
+  service (empty = system trust); verification is never disabled. Offscreen Qt tests:
+  `tests/test_account_gui.py`.
 
 ### Online matching (next release, fork, experimental)
 - **Independent world matchmaking (2 or 4 players)**: enable **Controls & Banapass → Options →

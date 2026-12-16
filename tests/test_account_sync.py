@@ -7,12 +7,17 @@ local Banapass server on B answers the guest's ``/player/getData`` from the
 restored card JSON.  No game, Wine, GPU or external network is used.
 """
 import contextlib
+import configparser
 import io
 import json
 import os
+import shutil
+import ssl
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -317,6 +322,197 @@ class OptInTests(ServiceTestCase):
             self.assertIn("revision 3", text)
         finally:
             idmod.auto_sync_pull, idmod.auto_sync_push = old_pull, old_push
+
+
+class AccountConfigTests(unittest.TestCase):
+    """Pure config/CLI tests for [Account], CACert and the sync status."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = self._tmp.name
+        self.ini = os.path.join(self.dir, "mkdxhook.ini")
+
+    def write(self, text):
+        with open(self.ini, "w", encoding="utf-8") as handle:
+            handle.write(text)
+
+    def read_ini(self):
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.optionxform = str
+        cp.read(self.ini, encoding="utf-8")
+        return cp
+
+    def test_account_settings_and_ca_file_resolution(self):
+        self.write("[Video]\nVSync = 1\n[Account]\n"
+                   "ServiceUrl = https://host:18443/\nCardSync = yes\n"
+                   "CACert = /tmp/ca.crt\n")
+        self.assertEqual(idmod.account_settings(self.ini), {
+            "service_url": "https://host:18443", "card_sync": True,
+            "ca_file": "/tmp/ca.crt"})
+        self.write("[Account]\nServiceUrl = http://127.0.0.1:8080\n")
+        self.assertEqual(idmod.account_settings(self.ini)["ca_file"], "")
+        env = {"ARCADEGDX_ACCOUNT_SERVICE": "http://env:9/",
+               "ARCADEGDX_ACCOUNT_CA": "/env/ca.pem"}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(idmod.read_service_url(self.ini), "http://env:9")
+            self.assertEqual(idmod.read_ca_file(self.ini), "/env/ca.pem")
+        # Without the env override the INI is the answer again.
+        self.assertEqual(idmod.read_service_url(self.ini), "http://127.0.0.1:8080")
+
+    def test_write_account_settings_keeps_other_sections_and_no_token(self):
+        self.write("[Video]\nVSync = 0\n[Account]\nCardSync = 0\n")
+        token_file = os.path.join(self.dir, "identity.token.json")
+        idmod.save_token_store(token_file, service="https://host",
+                               account_id="acct_x", token="SECRET-TOKEN")
+        out = idmod.write_account_settings(
+            self.ini, service_url="https://host:18443/", card_sync=True,
+            ca_file="/tmp/ca.crt")
+        self.assertEqual(out["service_url"], "https://host:18443")
+        self.assertTrue(out["card_sync"])
+        self.assertEqual(out["ca_file"], "/tmp/ca.crt")
+        with open(self.ini, encoding="utf-8") as handle:
+            text = handle.read()
+        self.assertNotIn("SECRET-TOKEN", text)
+        self.assertNotIn("token", text.lower())
+        self.assertEqual(self.read_ini().get("Video", "VSync"), "0")
+        idmod.write_account_settings(self.ini, service_url="", ca_file="")
+        cp = self.read_ini()
+        self.assertFalse(cp.has_option("Account", "ServiceUrl"))
+        self.assertFalse(cp.has_option("Account", "CACert"))
+        self.assertTrue(idmod.card_sync_enabled(self.ini))
+        # Logout removes only the token file.
+        self.assertTrue(idmod.clear_token_store(token_file))
+        self.assertFalse(os.path.exists(token_file))
+        self.assertFalse(idmod.clear_token_store(token_file))
+
+    def test_sync_status_never_carries_the_token_and_tracks_conflicts(self):
+        cards = os.path.join(self.dir, "cards")
+        card = make_card()
+        idmod.ensure_identity(card, now=1000)
+        idmod.stamp_save(card, now=1000)
+        idmod.write_card(cards, card)
+        self.write("[Card]\nAccessCode = %s\n[Account]\n"
+                   "ServiceUrl = https://host:18443\nCardSync = 1\n" % ACCESS)
+        store = idmod.token_store_path(self.dir)
+        idmod.save_token_store(store, service="https://host:18443",
+                               account_id="acct_x", token="SECRET-TOKEN")
+        resolved = idmod.resolve(idmod.load_card(cards, ACCESS))
+        state = {"schema": idmod.SYNC_SCHEMA, "cards": {ACCESS: {
+            "account_id": "acct_x", "service": "https://host:18443",
+            "revision": 3,
+            "save_sha256": resolved["card_save"]["current_save_sha256"],
+            "synced_at": 2000}}}
+        idmod.save_sync_state(idmod.sync_state_path(self.dir), state)
+
+        st = idmod.sync_status(ini_path=self.ini, cards_dir=cards,
+                               data_dir=self.dir)
+        self.assertNotIn("SECRET-TOKEN", json.dumps(st))
+        self.assertTrue(st["token_stored"])
+        self.assertEqual(st["last_revision"], 3)
+        self.assertEqual(st["local_revision"], resolved["card_save"]["revision"])
+        self.assertFalse(st["local_changed"])
+        self.assertEqual(st["phase"], "in-sync")
+        self.assertEqual(idmod.sync_phase(st, {"revision": 4}), "remote-ahead")
+        self.assertEqual(idmod.sync_phase(st, {"revision": None}), "remote-empty")
+
+        card = idmod.load_card(cards, ACCESS)
+        card["data"] = {"player_save": save_payload(coins=99)}
+        idmod.write_card(cards, card)
+        st = idmod.sync_status(ini_path=self.ini, cards_dir=cards,
+                               data_dir=self.dir)
+        self.assertTrue(st["local_changed"])
+        self.assertEqual(st["phase"], "local-changes")
+        self.assertEqual(idmod.sync_phase(st, {"revision": 4}), "conflict")
+        self.assertEqual(idmod.sync_phase(st, {"revision": 3}), "local-changes")
+
+        idmod.save_token_store(store, service="https://other",
+                               account_id="acct_x", token="SECRET-TOKEN")
+        st = idmod.sync_status(ini_path=self.ini, cards_dir=cards,
+                               data_dir=self.dir)
+        self.assertEqual(st["phase"], "token-other-service")
+        self.assertNotIn("SECRET-TOKEN", json.dumps(st))
+
+    def test_remote_client_ca_bundle(self):
+        calls = []
+
+        class Reply:
+            def read(self):
+                return b"{}"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def opener(_req, **kw):
+            calls.append(kw)
+            return Reply()
+
+        client = idmod.RemoteClient("https://example", opener=opener)
+        client.request("GET", "/x")
+        self.assertNotIn("context", calls[0])
+        # A missing CA file fails locally, before any request.
+        client = idmod.RemoteClient(
+            "https://example", opener=opener,
+            ca_file=os.path.join(self.dir, "missing.pem"))
+        with self.assertRaises(idmod.IdentityError) as caught:
+            client.request("GET", "/x")
+        self.assertIn("CA certificate", str(caught.exception))
+        self.assertEqual(len(calls), 1)
+        if not shutil.which("openssl"):
+            self.skipTest("openssl is needed to make a test CA")
+        ca = os.path.join(self.dir, "ca.pem")
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+             "-keyout", os.path.join(self.dir, "ca.key"), "-out", ca,
+             "-days", "1", "-subj", "/CN=agdx test CA"],
+            check=True, capture_output=True)
+        client = idmod.RemoteClient("https://example", opener=opener,
+                                    ca_file=ca)
+        client.request("GET", "/x")
+        self.assertIn("context", calls[-1])
+        self.assertIsInstance(calls[-1]["context"], ssl.SSLContext)
+
+    def test_cli_sync_config_and_status(self):
+        cards = os.path.join(self.dir, "cards")
+        card = make_card()
+        idmod.ensure_identity(card)
+        idmod.stamp_save(card)
+        idmod.write_card(cards, card)
+        self.write("[Card]\nAccessCode = %s\n" % ACCESS)
+        idmod.save_token_store(idmod.token_store_path(self.dir),
+                               service="https://host:18443",
+                               account_id="acct_x", token="SECRET-TOKEN")
+
+        def run(argv):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = idmod.main(["--data-dir", self.dir, "--ini", self.ini] + argv)
+            return rc, out.getvalue(), err.getvalue()
+
+        rc, out, err = run(["sync-config", "--service", "https://host:18443",
+                            "--card-sync", "on", "--ca-cert", "/tmp/ca.crt"])
+        self.assertEqual(rc, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["service_url"], "https://host:18443")
+        self.assertTrue(payload["card_sync"])
+        self.assertEqual(payload["ca_file"], "/tmp/ca.crt")
+
+        rc, out, err = run(["sync-status"])
+        self.assertEqual(rc, 0, err)
+        st = json.loads(out)
+        self.assertTrue(st["enabled"])
+        self.assertEqual(st["service"], "https://host:18443")
+        self.assertEqual(st["ca_file"], "/tmp/ca.crt")
+        self.assertTrue(st["token_stored"])
+        self.assertNotIn("SECRET-TOKEN", out)
+
+        rc, out, err = run(["sync-config", "--card-sync", "off"])
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(json.loads(out)["card_sync"])
+        self.assertFalse(idmod.card_sync_enabled(self.ini))
 
 
 if __name__ == "__main__":

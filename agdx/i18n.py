@@ -415,4 +415,136 @@ EN = {
     "Os saves e o prefixo próprio deste perfil serão apagados.":
         "Delete the profile '{name}'?\n\n{path}\nsaves: {saves} · prefix: {prefix}\n\n"
         "This profile's saves and its own prefix will be deleted.",
+    # account & card sync tab (config.py, identity.py)
+    "Conta e sincronização": "Account & sync",
+    "Conta e sincronização do cartão (C3), opcional e desligada por padrão. "
+    "O token fica só em <code>identity.token.json</code> (0600) neste computador: "
+    "ele nunca é mostrado aqui, nem gravado no <code>mkdxhook.ini</code> ou no cartão. "
+    "Este é o serviço próprio do fork, não a conta do TeknoParrot nem a All.Net da Namco.":
+        "Card account and sync (C3), optional and off by default. The token lives only in "
+        "<code>identity.token.json</code> (0600) on this computer: it is never shown here, nor "
+        "written to <code>mkdxhook.ini</code> or the card. This is the fork's own service, not a "
+        "TeknoParrot account and not Namco's All.Net.",
+    "Serviço": "Service",
+    "URL do serviço": "Service URL",
+    "Sincronizar o cartão ativo ao entrar e sair do jogo (CardSync)":
+        "Sync the active card when the game starts and exits (CardSync)",
+    "Desligado por padrão: sem esta opção o jogo nunca usa a rede. "
+    "Precisa da URL, de um token guardado e de um cartão ativo.":
+        "Off by default: without this the game never uses the network. Needs the URL, a stored "
+        "token and an active card.",
+    "vazio = confiança do sistema (CA do SO ou SSL_CERT_FILE)":
+        "empty = system trust (OS CA bundle or SSL_CERT_FILE)",
+    "ARCADEGDX_ACCOUNT_SERVICE sobrepõe este valor em execução.":
+        "ARCADEGDX_ACCOUNT_SERVICE overrides this value at runtime.",
+    "ARCADEGDX_ACCOUNT_CA sobrepõe este valor em execução.":
+        "ARCADEGDX_ACCOUNT_CA overrides this value at runtime.",
+    "Procurar…": "Browse…",
+    "CA do serviço (PEM)": "Service CA (PEM)",
+    "Servidor com certificado autoassinado: aponte para o ca.crt dele "
+    "(ou instale a CA no sistema e deixe vazio).":
+        "Self-signed server: point this at its ca.crt (or install the CA system-wide and leave "
+        "this empty).",
+    "Conta no serviço": "Service account",
+    "nome da conta ou acct_…": "account name or acct_…",
+    "PIN (opcional)": "PIN (optional)",
+    "Entrar": "Log in",
+    "Criar conta": "Create account",
+    "Apagar token guardado": "Delete stored token",
+    "Conta": "Account",
+    "PIN": "PIN",
+    "Forçar o pull (substitui o cartão local; backup antes)":
+        "Force the pull (replaces the local card; backup first)",
+    "Verificar serviço": "Check service",
+    "Enviar (push)": "Upload (push)",
+    "Baixar (pull)": "Download (pull)",
+    "Sincronização do cartão": "Card sync",
+    "Ativação": "Enabled",
+    "ligada": "on",
+    "desligada": "off",
+    "CA do serviço": "Service CA",
+    "confiança do sistema": "system trust",
+    "Token": "Token",
+    "guardado": "stored",
+    "não guardado": "not stored",
+    "Cartão ativo": "Active card",
+    "Revisão local do cartão": "Local card revision",
+    "Última revisão sincronizada": "Last synced revision",
+    "Revisão no serviço": "Service revision",
+    "Estado": "State",
+    "Sincronização automática desligada (CardSync = 0).":
+        "Automatic sync is off (CardSync = 0).",
+    "Sem URL do serviço.": "No service URL.",
+    "Sem token guardado: entre na conta.": "No stored token: log in.",
+    "O token guardado é de outro serviço: entre de novo.":
+        "The stored token belongs to another service: log in again.",
+    "Este cartão ainda não foi sincronizado.": "This card has not been synced yet.",
+    "Há mudanças locais ainda não enviadas (push).":
+        "There are local changes not uploaded yet (push).",
+    "O serviço tem uma revisão mais nova (pull).": "The service has a newer revision (pull).",
+    "O serviço está numa revisão anterior à última vista (restaurado?).":
+        "The service is on an older revision than the last one seen (restored?).",
+    "O serviço não tem cartão salvo para esta conta (envie com push).":
+        "The service has no saved card for this account (upload with push).",
+    "Conflito: o serviço e o cartão local mudaram desde a última sincronização.":
+        "Conflict: both the service and the local card changed since the last sync.",
+    "Sem mudanças conhecidas desde a última sincronização.":
+        "No known changes since the last sync.",
+    "Token: guardado ({account})": "Token: stored ({account})",
+    "Token: não guardado": "Token: not stored",
+    "Preencha a URL do serviço.": "Fill in the service URL.",
+    "Digite o nome ou o id da conta.": "Type the account name or id.",
+    "Digite o nome da nova conta.": "Type the new account's name.",
+    "Apagar token": "Delete token",
+    "Apagar o token guardado deste computador? Você terá de entrar de novo para sincronizar.":
+        "Delete the token stored on this computer? You will have to log in again to sync.",
+    "Token apagado.": "Token deleted.",
+    "Nenhum token guardado.": "No stored token.",
+    "Sem token guardado: entre na conta primeiro.": "No stored token: log in first.",
+    "Escolha um cartão ativo na aba Banapass.": "Pick an active card in the Banapass tab.",
+    "O token guardado não tem id de conta: entre de novo.":
+        "The stored token has no account id: log in again.",
+    "Enviar o cartão": "Upload the card",
+    "Enviar o cartão ativo “{name}” ({code}) para {service}?\n\n"
+    "Revisão esperada no serviço: {rev}. O serviço guarda as revisões anteriores.":
+        "Upload the active card “{name}” ({code}) to {service}?\n\n"
+        "Expected service revision: {rev}. The service keeps the previous revisions.",
+    "Enviando o cartão…": "Uploading the card…",
+    "Baixar o cartão": "Download the card",
+    "Baixar a revisão mais nova do serviço e substituir o cartão local {code}?\n\n"
+    "O cartão local é copiado para cards/backup antes de ser substituído.":
+        "Download the newest service revision and replace the local card {code}?\n\n"
+        "The local card is copied to cards/backup before it is replaced.",
+    "Atenção: há mudanças locais não sincronizadas; sem “Forçar” o pull é recusado.":
+        "Warning: there are unsynced local changes; without “Force” the pull is refused.",
+    "Baixando o cartão…": "Downloading the card…",
+    "Entrando na conta…": "Logging in…",
+    "Criando a conta…": "Creating the account…",
+    "Consultando o serviço…": "Asking the service…",
+    "Conflito de sincronização": "Sync conflict",
+    "O serviço está noutra revisão ({rev}) e recusou a gravação.\n\n"
+    "Use “Baixar (pull)” para trazer a revisão do serviço (com backup) "
+    "ou envie de novo depois de resolver as mudanças locais.":
+        "The service is on another revision ({rev}) and refused the write.\n\n"
+        "Use “Download (pull)” to bring the service revision (with backup) or upload again "
+        "after sorting out the local changes.",
+    "Token inválido ou de outra conta: entre de novo.":
+        "Invalid token or a token of another account: log in again.",
+    "O serviço não tem cartão salvo para esta conta.":
+        "The service has no saved card for this account.",
+    "Certificado não confiável: aponte a “CA do serviço” para o ca.crt do servidor "
+    "ou instale a CA no sistema.":
+        "Untrusted certificate: point “Service CA” at the server's ca.crt or install the CA "
+        "system-wide.",
+    "Serviço indisponível": "Service unavailable",
+    "Não foi possível falar com o serviço: {error}": "Could not talk to the service: {error}",
+    "Sincronização": "Sync",
+    "Conta criada: {account}.": "Account created: {account}.",
+    "Conectado à conta {account}.": "Logged in to account {account}.",
+    "Nada mudou: o serviço já tinha esta revisão {rev}.":
+        "Nothing changed: the service already had revision {rev}.",
+    "Cartão enviado: revisão {rev}.": "Card uploaded: revision {rev}.",
+    "Cartão baixado: revisão {rev}.": "Card downloaded: revision {rev}.",
+    "Nada a baixar: {reason}.": "Nothing to download: {reason}.",
+    "Certificados": "Certificates",
 }

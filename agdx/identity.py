@@ -66,10 +66,17 @@ a card file, so an exported card carries no credential.
 Fork-card cloud save (opt-in, off by default): with ``[Account] CardSync = 1``
 and a service URL, the active card is downloaded before a game session and
 uploaded after it.  ``identity sync-pull|sync-push|sync-status`` do the same by
-hand.  The service stores the whole card JSON document per account with a
-monotonic revision, a whole-document hash and the saved-progress hash; the
-previous revisions stay as server-side backups.  Nothing is uploaded unless
-the user opts in, and a sync failure never blocks play.
+hand and ``identity sync-config`` edits the opt-in settings.  The service
+stores the whole card JSON document per account with a monotonic revision, a
+whole-document hash and the saved-progress hash; the previous revisions stay
+as server-side backups.  Nothing is uploaded unless the user opts in, and a
+sync failure never blocks play.
+
+TLS trust: by default Python's own trust store is used (the OS CA bundle, or
+``SSL_CERT_FILE``/``SSL_CERT_DIR``).  A private/self-signed CA can be pointed
+at with ``[Account] CACert = /path/ca.crt`` (or ``ARCADEGDX_ACCOUNT_CA``)
+instead of installing it system-wide; the CA certificate is public, so it is
+not a secret like the bearer token.
 
 CLI (``run.py identity ...``, prints JSON)::
 
@@ -87,6 +94,7 @@ CLI (``run.py identity ...``, prints JSON)::
     identity sync-pull     [--access CODE] [--service URL] [--force]
     identity sync-push     --access CODE [--service URL] [--expected-revision N]
     identity sync-status   [--access CODE]
+    identity sync-config   [--service URL] [--card-sync on|off] [--ca-cert PATH]
 
 Exit codes: 0 ok, 3 remote service error, 4 local/validation error.
 """
@@ -100,6 +108,7 @@ import os
 import re
 import secrets
 import shutil
+import ssl
 import sys
 import tempfile
 import time
@@ -705,6 +714,22 @@ def read_service_url(ini_path: Optional[str | Path] = None) -> str:
     return read_ini_value(ini_path or paths.INI, "Account", "ServiceUrl").rstrip("/")
 
 
+def read_ca_file(ini_path: Optional[str | Path] = None) -> str:
+    """Optional TLS CA bundle for the account service.
+
+    Env ``ARCADEGDX_ACCOUNT_CA`` wins, then ``[Account] CACert``.  Empty means
+    Python's default trust store: the OS CA bundle (or ``SSL_CERT_FILE`` /
+    ``SSL_CERT_DIR`` when set), so a publicly trusted certificate needs no
+    configuration at all and a private CA can be installed system-wide instead
+    of naming it here.
+    """
+    env = str(os.environ.get("ARCADEGDX_ACCOUNT_CA") or "").strip()
+    if env:
+        return os.path.expanduser(env)
+    value = read_ini_value(ini_path or paths.INI, "Account", "CACert")
+    return os.path.expanduser(value.strip()) if value.strip() else ""
+
+
 def active_access_code(ini_path: Optional[str | Path] = None) -> str:
     return read_ini_value(ini_path or paths.INI, "Card", "AccessCode")
 
@@ -762,6 +787,17 @@ def load_token_store(store_path: str | Path) -> dict[str, Any]:
     return doc if isinstance(doc, dict) else {}
 
 
+def clear_token_store(store_path: str | Path) -> bool:
+    """Log out: remove the stored bearer token.  True when a file was removed."""
+    try:
+        Path(store_path).unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise IdentityError(f"could not remove {store_path}: {exc}") from exc
+
+
 # ---------------------------------------------------------------------------
 # opt-in fork-card cloud save state (never holds a token)
 # ---------------------------------------------------------------------------
@@ -770,6 +806,68 @@ def card_sync_enabled(ini_path: Optional[str | Path] = None) -> bool:
     """``[Account] CardSync`` opt-in; off unless explicitly enabled."""
     value = read_ini_value(ini_path or paths.INI, "Account", "CardSync", "0")
     return value.strip().lower() in ("1", "true", "yes", "on", "y")
+
+
+def account_settings(ini_path: Optional[str | Path] = None) -> dict[str, Any]:
+    """The ``[Account]`` opt-in settings in effect (never a token)."""
+    ini = Path(ini_path) if ini_path is not None else Path(paths.INI)
+    return {
+        "service_url": read_service_url(ini),
+        "card_sync": card_sync_enabled(ini),
+        "ca_file": read_ca_file(ini),
+    }
+
+
+def write_account_settings(ini_path: str | Path, *,
+                           service_url: Optional[str] = None,
+                           card_sync: Optional[bool] = None,
+                           ca_file: Optional[str] = None) -> dict[str, Any]:
+    """Edit only the given ``[Account]`` keys of mkdxhook.ini.
+
+    The rest of the INI is kept.  This never writes a credential: the bearer
+    token lives in ``identity.token.json`` (0600), never in the INI or a card.
+    ``None`` leaves a key alone; an empty string removes ServiceUrl/CACert.
+    """
+    path = Path(ini_path)
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str
+    try:
+        cp.read(path, encoding="utf-8")
+    except (OSError, configparser.Error, UnicodeDecodeError):
+        cp = configparser.ConfigParser(interpolation=None, strict=False)
+        cp.optionxform = str
+    if not cp.has_section("Account"):
+        cp.add_section("Account")
+    if service_url is not None:
+        value = str(service_url).strip().rstrip("/")
+        if value:
+            cp.set("Account", "ServiceUrl", value)
+        else:
+            cp.remove_option("Account", "ServiceUrl")
+    if card_sync is not None:
+        cp.set("Account", "CardSync", "1" if card_sync else "0")
+    if ca_file is not None:
+        value = os.path.expanduser(str(ca_file).strip())
+        if value:
+            cp.set("Account", "CACert", value)
+        else:
+            cp.remove_option("Account", "CACert")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
+                              dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            cp.write(fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return account_settings(path)
 
 
 def sync_state_path(data_dir: Optional[str | Path] = None) -> Path:
@@ -829,7 +927,7 @@ class RemoteClient:
 
     def __init__(self, service: str, token: str = "",
                  opener: Optional[Callable[..., Any]] = None,
-                 timeout: float = 10.0):
+                 timeout: float = 10.0, ca_file: str = ""):
         self.service = str(service or "").rstrip("/")
         if not self.service:
             raise RemoteError(0, {"error": "no account service configured "
@@ -837,6 +935,22 @@ class RemoteClient:
         self.token = str(token or "")
         self._opener = opener or urllib.request.urlopen
         self.timeout = timeout
+        # Optional private CA bundle ([Account] CACert); empty = default trust.
+        self.ca_file = str(ca_file or "")
+
+    def ssl_context(self) -> Optional[ssl.SSLContext]:
+        """TLS context for the configured CA bundle, or None (default trust)."""
+        if not self.ca_file:
+            return None
+        path = Path(os.path.expanduser(self.ca_file))
+        if not path.is_file():
+            raise IdentityError(f"CA certificate not found: {self.ca_file}")
+        try:
+            return ssl.create_default_context(cafile=str(path))
+        except (ssl.SSLError, OSError) as exc:
+            raise IdentityError(
+                f"CA certificate is not a valid PEM file: {self.ca_file}: {exc}"
+            ) from exc
 
     def request(self, method: str, path: str, body: Any = None,
                 token: Optional[str] = None) -> Any:
@@ -850,8 +964,12 @@ class RemoteClient:
         if use_token:
             headers["Authorization"] = "Bearer " + use_token
         req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        kwargs: dict[str, Any] = {"timeout": self.timeout}
+        context = self.ssl_context()
+        if context is not None:
+            kwargs["context"] = context
         try:
-            with self._opener(req, timeout=self.timeout) as response:
+            with self._opener(req, **kwargs) as response:
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             try:
@@ -977,7 +1095,7 @@ def sync_push(cards_dir: str | Path, access_code: str, service: str,
               token: str, *, expected_revision: Optional[int] = None,
               data_dir: Optional[str | Path] = None,
               store_path: Optional[str | Path] = None,
-              account_id: str = "",
+              account_id: str = "", ca_file: str = "",
               now: Optional[int] = None) -> dict[str, Any]:
     """Upload the active fork card to the account service.
 
@@ -992,7 +1110,7 @@ def sync_push(cards_dir: str | Path, access_code: str, service: str,
     card = load_card(cards_dir, access)
     if card is None:
         raise IdentityError(f"card {access} not found in {cards_dir}")
-    client = RemoteClient(service, token=token)
+    client = RemoteClient(service, token=token, ca_file=ca_file)
     store = Path(store_path) if store_path is not None \
         else token_store_path(data_dir)
     account = _sync_service_account(client, store, account_id)
@@ -1039,7 +1157,7 @@ def sync_pull(cards_dir: str | Path, service: str, token: str, *,
               access_code: str = "", force: bool = False,
               data_dir: Optional[str | Path] = None,
               store_path: Optional[str | Path] = None,
-              account_id: str = "",
+              account_id: str = "", ca_file: str = "",
               now: Optional[int] = None) -> dict[str, Any]:
     """Download the account's fork card, refusing to discard unsynced work.
 
@@ -1047,7 +1165,7 @@ def sync_pull(cards_dir: str | Path, service: str, token: str, *,
     is preserved unless ``force`` is set; a replaced file is backed up under
     ``cards/backup/cardsync-<time>/`` first.
     """
-    client = RemoteClient(service, token=token)
+    client = RemoteClient(service, token=token, ca_file=ca_file)
     store = Path(store_path) if store_path is not None \
         else token_store_path(data_dir)
     account = _sync_service_account(client, store, account_id)
@@ -1122,18 +1240,18 @@ def sync_pull(cards_dir: str | Path, service: str, token: str, *,
 
 
 def _auto_sync_service(ini_path: Optional[str | Path],
-                       data_dir: Optional[str | Path]) -> tuple[Any, str, str, Path]:
+                       data_dir: Optional[str | Path]) -> tuple[Any, str, str, Path, str]:
     ini = Path(ini_path) if ini_path is not None else Path(paths.INI)
     store = token_store_path(data_dir)
     if not card_sync_enabled(ini):
-        return ini, "", "", store
+        return ini, "", "", store, ""
     service = read_service_url(ini)
     doc = load_token_store(store)
     token = str(doc.get("token") or "")
     if service and token \
             and str(doc.get("service") or "").rstrip("/") != service.rstrip("/"):
         token = ""
-    return ini, service, token, store
+    return ini, service, token, store, read_ca_file(ini)
 
 
 def auto_sync_pull(ini_path: Optional[str | Path] = None,
@@ -1143,7 +1261,7 @@ def auto_sync_pull(ini_path: Optional[str | Path] = None,
 
     No network happens without the opt-in, a ServiceUrl and a stored token.
     """
-    ini, service, token, _store = _auto_sync_service(ini_path, data_dir)
+    ini, service, token, _store, ca_file = _auto_sync_service(ini_path, data_dir)
     if not card_sync_enabled(ini):
         return {"enabled": False}
     if not service:
@@ -1152,14 +1270,14 @@ def auto_sync_pull(ini_path: Optional[str | Path] = None,
         return {"enabled": True,
                 "reason": "no stored identity token for this service"}
     return sync_pull(cards_dir or paths.CARDS, service, token,
-                     data_dir=data_dir)
+                     data_dir=data_dir, ca_file=ca_file)
 
 
 def auto_sync_push(ini_path: Optional[str | Path] = None,
                    cards_dir: Optional[str | Path] = None,
                    data_dir: Optional[str | Path] = None) -> dict[str, Any]:
     """Session-end upload when ``[Account] CardSync`` is opted in."""
-    ini, service, token, _store = _auto_sync_service(ini_path, data_dir)
+    ini, service, token, _store, ca_file = _auto_sync_service(ini_path, data_dir)
     if not card_sync_enabled(ini):
         return {"enabled": False}
     if not service:
@@ -1171,7 +1289,106 @@ def auto_sync_push(ini_path: Optional[str | Path] = None,
         return {"enabled": True,
                 "reason": "no stored identity token for this service"}
     return sync_push(cards_dir or paths.CARDS, access, service, token,
-                     data_dir=data_dir)
+                     data_dir=data_dir, ca_file=ca_file)
+
+
+def sync_phase(status: dict[str, Any],
+               remote: Optional[dict[str, Any]] = None) -> str:
+    """Short state of one card's sync, for the settings window and the CLI.
+
+    One of ``disabled``, ``no-service``, ``no-token``,
+    ``token-other-service``, ``never-synced``, ``local-changes``,
+    ``remote-ahead``, ``remote-behind``, ``remote-empty``, ``conflict`` or
+    ``in-sync``.  ``remote`` is a card-save reply (or ``{"revision": None}``
+    for a 404); omit it when the service was not queried.
+    """
+    if not status.get("enabled"):
+        return "disabled"
+    service = str(status.get("service") or "").rstrip("/")
+    if not service:
+        return "no-service"
+    if not status.get("token_stored"):
+        return "no-token"
+    token_service = str(status.get("token_service") or "").rstrip("/")
+    if token_service and token_service != service:
+        return "token-other-service"
+    local_changed = bool(status.get("local_changed"))
+    last = status.get("last_revision")
+    if remote is None:
+        if last is None:
+            return "never-synced"
+        return "local-changes" if local_changed else "in-sync"
+    revision = remote.get("revision") if isinstance(remote, dict) else None
+    if revision is None:
+        if last is not None:
+            return "remote-empty"
+        return "local-changes" if local_changed else "never-synced"
+    revision = int(revision)
+    if last is None:
+        return "conflict" if local_changed else "remote-ahead"
+    last = int(last)
+    if revision > last:
+        return "conflict" if local_changed else "remote-ahead"
+    if revision < last:
+        return "remote-behind"
+    return "local-changes" if local_changed else "in-sync"
+
+
+def sync_status(*, ini_path: Optional[str | Path] = None,
+                cards_dir: Optional[str | Path] = None,
+                data_dir: Optional[str | Path] = None,
+                store_path: Optional[str | Path] = None,
+                access_code: str = "", service: str = "") -> dict[str, Any]:
+    """Local CardSync state (no network, no token text).
+
+    Reads the INI, the card, the sync state file and only the token store's
+    non-secret metadata, so it is safe to show in the settings window.
+    """
+    ini = Path(ini_path) if ini_path is not None else Path(paths.INI)
+    cards = Path(cards_dir) if cards_dir is not None else Path(paths.CARDS)
+    store = Path(store_path) if store_path is not None else token_store_path(data_dir)
+    svc = str(service or read_service_url(ini)).rstrip("/")
+    access = str(access_code or active_access_code(ini))
+    card = load_card(cards, access) if access else None
+    resolved = resolve(card) if card else None
+    state_path = sync_state_path(data_dir)
+    state = load_sync_state(state_path)
+    entries = state.get("cards") if isinstance(state.get("cards"), dict) else {}
+    entry = entries.get(access) if access else None
+    entry = entry if isinstance(entry, dict) else {}
+    token_doc = load_token_store(store)
+    last_revision = entry.get("revision")
+    last_revision = last_revision if isinstance(last_revision, int) \
+        and not isinstance(last_revision, bool) else None
+    last_save = str(entry.get("save_sha256") or "")
+    local_save = resolved["card_save"]["current_save_sha256"] if resolved else ""
+    out: dict[str, Any] = {
+        "enabled": card_sync_enabled(ini),
+        "service": svc,
+        "service_url": svc,
+        "ca_file": read_ca_file(ini),
+        "access_code": access,
+        "card_name": str(card.get("name") or "") if card else "",
+        "token_stored": bool(str(token_doc.get("token") or "")),
+        "token_account_id": str(token_doc.get("account_id") or ""),
+        "token_service": str(token_doc.get("service") or "").rstrip("/"),
+        "token_expires_at": _int(token_doc.get("expires_at"), 0) or None,
+        "local_revision": resolved["card_save"]["revision"] if resolved else None,
+        "local_save_sha256": local_save,
+        "last_revision": last_revision,
+        "last_save_sha256": last_save,
+        "last_synced_at": _int(entry.get("synced_at"), 0) or None,
+        "last_account_id": str(entry.get("account_id") or ""),
+        "local_changed": bool(entry) and bool(local_save) and local_save != last_save,
+        "state_file": str(state_path),
+        # kept for callers of the older sync-status JSON
+        "local_card_save": resolved["card_save"] if resolved else None,
+        "last_sync": entry or None,
+        "synthetic": True,
+        "compatibility": "none",
+    }
+    out["phase"] = sync_phase(out)
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -1327,6 +1544,12 @@ def build_parser() -> argparse.ArgumentParser:
     sync_status_sp.add_argument("--access", default="")
     sync_status_sp.add_argument("--service", default="")
     sync_status_sp.set_defaults(handler=_cmd_sync_status)
+    sync_config_sp = sub.add_parser(
+        "sync-config", help="edit [Account] ServiceUrl/CardSync/CACert (never the token)")
+    sync_config_sp.add_argument("--service", default=None)
+    sync_config_sp.add_argument("--card-sync", choices=("on", "off"), default=None)
+    sync_config_sp.add_argument("--ca-cert", default=None)
+    sync_config_sp.set_defaults(handler=_cmd_sync_config)
 
     show.set_defaults(handler=_cmd_show)
     save.set_defaults(handler=_cmd_card_save)
@@ -1381,7 +1604,7 @@ def _cmd_result(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
 def _cmd_plates(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     service = _service_for(args, ini_path)
     if service:
-        _print(RemoteClient(service).plates())
+        _print(RemoteClient(service, ca_file=read_ca_file(ini_path)).plates())
     else:
         _print({"family": PLATE_FAMILY, "plates": plates(),
                 "synthetic": True, "compatibility": "none"})
@@ -1395,14 +1618,14 @@ def _cmd_login(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
         raise IdentityError("login needs --account or --name")
     card = _load_selected(args, cards_dir, ini_path) \
         if (args.access or args.active) else None
-    _print(_login_and_stamp(RemoteClient(service), identifier, args.pin,
-                            card, cards_dir, store))
+    _print(_login_and_stamp(RemoteClient(service, ca_file=read_ca_file(ini_path)),
+                            identifier, args.pin, card, cards_dir, store))
     return 0
 
 
 def _cmd_create(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     service = _service_for(args, ini_path)
-    client = RemoteClient(service)
+    client = RemoteClient(service, ca_file=read_ca_file(ini_path))
     created = client.create_account(args.name, args.pin)
     out: dict[str, Any] = {"account": created}
     card = _load_selected(args, cards_dir, ini_path) \
@@ -1423,7 +1646,8 @@ def _cmd_create(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
 def _cmd_remote_show(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     stored = load_token_store(store)
     service = _service_for(args, ini_path) or str(stored.get("service") or "")
-    client = RemoteClient(service, token=str(stored.get("token") or ""))
+    client = RemoteClient(service, token=str(stored.get("token") or ""),
+                          ca_file=read_ca_file(ini_path))
     identity = client.identity()
     out: dict[str, Any] = {"identity": identity}
     if args.access or args.active:
@@ -1439,7 +1663,8 @@ def _cmd_remote_show(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
 
 def _cmd_remote_card(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     service = _service_for(args, ini_path)
-    _print(RemoteClient(service).card_identity(args.chip, args.access_code))
+    _print(RemoteClient(service, ca_file=read_ca_file(ini_path))
+           .card_identity(args.chip, args.access_code))
     return 0
 
 
@@ -1450,7 +1675,7 @@ def _cmd_serve(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
 
 
 def _sync_token(args: argparse.Namespace, ini_path: Path, store: Path,
-                service: str) -> str:
+                service: str, ca_file: str = "") -> str:
     """Explicit token, the stored token for this service, or a fresh login."""
     token = str(getattr(args, "token", "") or "")
     if token:
@@ -1465,7 +1690,8 @@ def _sync_token(args: argparse.Namespace, ini_path: Path, store: Path,
         raise IdentityError(
             "no stored identity token; run identity login or pass "
             "--token/--account")
-    reply = RemoteClient(service).login(account, getattr(args, "pin", ""))
+    reply = RemoteClient(service, ca_file=ca_file).login(
+        account, getattr(args, "pin", ""))
     if not isinstance(reply, dict) or not reply.get("token"):
         raise RemoteError(0, {"error": "login reply has no token"})
     ident = reply.get("identity") or {}
@@ -1478,42 +1704,41 @@ def _sync_token(args: argparse.Namespace, ini_path: Path, store: Path,
 
 def _cmd_sync_push(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     service = _service_for(args, ini_path)
+    ca_file = read_ca_file(ini_path)
     access = str(args.access or (active_access_code(ini_path)
                                  if args.active else ""))
-    token = _sync_token(args, ini_path, store, service)
+    token = _sync_token(args, ini_path, store, service, ca_file=ca_file)
     _print(sync_push(cards_dir, access, service, token,
                      expected_revision=args.expected_revision,
-                     store_path=store))
+                     store_path=store, ca_file=ca_file))
     return 0
 
 
 def _cmd_sync_pull(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     service = _service_for(args, ini_path)
-    token = _sync_token(args, ini_path, store, service)
+    ca_file = read_ca_file(ini_path)
+    token = _sync_token(args, ini_path, store, service, ca_file=ca_file)
     _print(sync_pull(cards_dir, service, token,
                      access_code=str(args.access or ""),
-                     force=bool(args.force), store_path=store))
+                     force=bool(args.force), store_path=store,
+                     ca_file=ca_file))
     return 0
 
 
 def _cmd_sync_status(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
-    service = _service_for(args, ini_path)
-    access = str(args.access or active_access_code(ini_path))
-    card = load_card(cards_dir, access) if access else None
-    state = load_sync_state(sync_state_path())
-    cards = state.get("cards") if isinstance(state.get("cards"), dict) else {}
-    entry = cards.get(access) if access else None
-    _print({
-        "enabled": card_sync_enabled(ini_path),
-        "service": service,
-        "access_code": access,
-        "token_stored": bool(load_token_store(store).get("token")),
-        "local_card_save": resolve(card)["card_save"] if card else None,
-        "last_sync": entry if isinstance(entry, dict) else None,
-        "state_file": str(sync_state_path()),
-        "synthetic": True,
-        "compatibility": "none",
-    })
+    _print(sync_status(ini_path=ini_path, cards_dir=cards_dir,
+                       data_dir=cards_dir.parent, store_path=store,
+                       access_code=str(args.access or ""),
+                       service=str(args.service or "")))
+    return 0
+
+
+def _cmd_sync_config(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    _print(write_account_settings(
+        ini_path,
+        service_url=args.service,
+        card_sync=None if args.card_sync is None else args.card_sync == "on",
+        ca_file=args.ca_cert))
     return 0
 
 

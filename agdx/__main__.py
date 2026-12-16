@@ -17,7 +17,7 @@ Analog calibration: analog show|set|from-record|clear (see agdx/analog.py).
 Online matching: online serve|status|doctor|lan-prepare|lan-verify (world authority/relay + direct LAN seats, see agdx/world.py).
 Local account identity (OnlineName, rank plate, card-save revision):
 identity show|bind|set-online-name|result|card-save|plates|login|create|
-remote-show|remote-card (see agdx/identity.py).
+remote-show|remote-card|sync-pull|sync-push|sync-status|sync-config (see agdx/identity.py).
 Clone battles: clone record|list|show|challenge|history|delete|import|export|
   to-guest|decode-reply|decode-hex|layout|stats (see agdx/clone.py).
 Host chat/voice overlay: chatvoice [--loopback|--check] (started by --play when

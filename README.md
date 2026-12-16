@@ -387,7 +387,10 @@ JSON per account with a monotonic revision, a document SHA-256 and the saved-pro
 a stale revision is a conflict (`409`), an identical replay is idempotent, and the previous
 revisions stay as server-side backups. `sync-pull` refuses to discard local progress that was
 not synced unless `--force` is given (the replaced file is backed up under
-`cards/backup/cardsync-*` first). A sync failure never blocks play. See
+`cards/backup/cardsync-*` first). A sync failure never blocks play. The same settings, login,
+status and push/pull are in the settings window under **☁ Conta e sincronização**. With a
+private/self-signed TLS certificate, point `[Account] CACert` at its `ca.crt` (or install the CA
+in the system store); certificate verification is never disabled. See
 `docs/account-card-save.md`.
 
 ```sh
