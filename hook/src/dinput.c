@@ -1,5 +1,6 @@
 // DirectInput: the game doesn't see the controllers the loader already reads (issue #4).
 #include "hook.h"
+#include "dinput_vtbl.h"
 #include "ffb_logic.h"
 #define COBJMACROS
 #include <dinput.h>
@@ -147,6 +148,12 @@ void *dinput_game_device(void) {
     return out;
 }
 
+// IDirectInput8A/W have 11 methods; the two the hook owns are CreateDevice (3)
+// and EnumDevices (4).
+#define DI8_VTBL_LEN 11
+#define DI8_VTBL_CREATE_DEVICE 3
+#define DI8_VTBL_ENUM_DEVICES 4
+
 static HRESULT WINAPI h_DirectInput8Create(HINSTANCE h, DWORD ver, REFIID iid, void **out, IUnknown *outer) {
     HRESULT r = o_DirectInput8Create(h, ver, iid, out, outer);
     if (SUCCEEDED(r) && out && *out) {
@@ -155,16 +162,27 @@ static HRESULT WINAPI h_DirectInput8Create(HINSTANCE h, DWORD ver, REFIID iid, v
         void **vt = *(void ***)*out;
         EnumDev_t *o = wide ? &o_EnumDevW : &o_EnumDevA;
         void *h2 = wide ? (void *)h_EnumDevW : (void *)h_EnumDevA;
-        if (hide_mode && vt[4] != h2) {
-            if (!*o) *o = (EnumDev_t)vt[4];
-            DWORD old; VirtualProtect(&vt[4], 4, PAGE_EXECUTE_READWRITE, &old); vt[4] = h2; VirtualProtect(&vt[4], 4, old, &old);
-            hlog("DirectInput: %s", hide_mode == 2 ? "todos os controles escondidos do jogo"
-                                     : "controles XInput e PlayStation escondidos do jogo; os outros ficam visiveis");
-        }
-        if (wide && ffb_keep_wheel && vt[3] != h_CreateDevice) {
-            if (!o_CreateDevice) o_CreateDevice = (CreateDev_t)vt[3];
-            DWORD old; VirtualProtect(&vt[3], 4, PAGE_EXECUTE_READWRITE, &old); vt[3] = h_CreateDevice; VirtualProtect(&vt[3], 4, old, &old);
-            hlog("DirectInput: CreateDevice interceptado (volante do FFB)");
+        // Clone the vtable instead of patching the shared one: DirectInput's
+        // vtable is static, so an in-place patch also hits winmm's internal
+        // DirectInput instance (winmm's joystick layer is built on it) and the
+        // game process then sees no winmm joystick at all.
+        if (hide_mode || (wide && ffb_keep_wheel)) {
+            void **mine = dinput_vtbl_clone((void *const *)vt, DI8_VTBL_LEN, DI8_VTBL_ENUM_DEVICES,
+                                            hide_mode ? h2 : (void *)vt[DI8_VTBL_ENUM_DEVICES]);
+            if (!mine) {
+                hlog("DirectInput: sem memoria para a tabela por instancia");
+                return r;
+            }
+            if (hide_mode && !*o) *o = (EnumDev_t)vt[DI8_VTBL_ENUM_DEVICES];
+            if (wide && ffb_keep_wheel) {
+                if (!o_CreateDevice) o_CreateDevice = (CreateDev_t)vt[DI8_VTBL_CREATE_DEVICE];
+                mine[DI8_VTBL_CREATE_DEVICE] = (void *)h_CreateDevice;
+            }
+            *(void ***)*out = mine;
+            if (hide_mode)
+                hlog("DirectInput: %s", hide_mode == 2 ? "todos os controles escondidos do jogo"
+                                         : "controles XInput e PlayStation escondidos do jogo; os outros ficam visiveis");
+            if (wide && ffb_keep_wheel) hlog("DirectInput: CreateDevice interceptado (volante do FFB)");
         }
     }
     return r;
