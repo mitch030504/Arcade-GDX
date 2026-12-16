@@ -40,6 +40,7 @@ void *amauth_create(const GUID *iid);
 
 // patches.c
 void patches_apply(HMODULE exe);
+void boot_probe_start(HMODULE exe);   // boot_probe.c (opt-in, read-only)
 void net_hooks(HMODULE exe);
 void video_hooks(HMODULE exe);
 void highres_apply(HMODULE exe);   // highres.c (A6 guest patches)

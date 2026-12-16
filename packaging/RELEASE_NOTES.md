@@ -21,6 +21,12 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   `tests/test_analog.py`.
 - **NOTICE screen**: now shown by default, matching the cabinet and TeknoParrot's
   `SkipNoticeScreen = 0`; set `[Options] SkipNotice = 1` (or `MKDX_SKIP_NOTICE=1`) to skip it.
+### Boot diagnostics (next release, fork)
+- **`[Debug] BootProbe`** (`ES3_TRACE_BOOT=1` also works): every 2 s the loader samples the boot/auth
+  objects (boot row, All.Net auth state, selector, camera gate) and writes a `[boot]` line when one
+  changes, plus a keep-alive every 30 s. Read-only; a run stuck on NOW LOADING then says which row is
+  pending. Ported from the main project's Windows host probe. Host test: `hook/test/boot_probe_test.c`.
+
 ### Game profiles (next release, fork)
 - **Named profiles** for the settings that usually differ between players or cabinets:
   `--profile NAME` (any command) moves `mkdxhook.ini`, the game's `F:`/`G:` saves and, optionally,

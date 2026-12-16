@@ -654,6 +654,10 @@ Releases are built by GitHub Actions (`.github/workflows/release.yml`): push a `
   `recompdata/game/mkdxhook.log`.
 - **The picture sits in the top-left corner after Alt+Tab (Linux).** Install gamescope and keep
   *Steady full screen* on.
+- **The game sits on NOW LOADING.** Set `[Debug] BootProbe = 1` in `mkdxhook.ini` (or
+  `ES3_TRACE_BOOT=1`) and watch `recompdata/game/mkdxhook.log`: `[boot]` lines name the boot
+  row, the All.Net auth state, the selector and the camera gate as they change, so the
+  pending page is visible instead of guessed.
 - **Logs:** `recompdata/game/mkdxhook.log` (loader) and `recompdata/server.log` (cards).
 
 ## Credits

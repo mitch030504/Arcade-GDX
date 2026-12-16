@@ -159,6 +159,7 @@ void tm_switch_refresh(uint32_t board)
 
 void patches_apply(HMODULE exe) {
     g_exe = (uint8_t*)exe;
+    boot_probe_start(exe);
     if (cfg_int("Debug", "StateLog", 0)) CloseHandle(CreateThread(NULL, 0, dbg_thread, NULL, 0, NULL));
     hlog("exe base = %p", exe);
     char s[32];
