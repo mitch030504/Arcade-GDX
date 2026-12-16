@@ -1015,6 +1015,41 @@ class LanSeatTests(unittest.TestCase):
             with self.assertRaises(world.WorldError):
                 world.prepare_lan_seats(dirs, group=256)
 
+    def test_direct_prepare_leaves_online_matching_alone(self):
+        with tempfile.TemporaryDirectory() as d:
+            dirs = [self._seat_tree(os.path.join(d, f"seat{i}"))
+                    for i in range(2)]
+            for seat_dir in dirs:
+                world.set_ini_option(
+                    os.path.join(seat_dir, "game", "mkdxhook.ini"),
+                    "Options", "OnlineMatching", "0")
+            world.prepare_lan_seats(dirs, group=0)
+            for seat_dir in dirs:
+                cfg = world.read_config(os.path.join(
+                    seat_dir, "game", "mkdxhook.ini"))
+                self.assertFalse(cfg.enabled)  # direct LAN: no authority
+
+    def test_prepare_authority_shape_holds_the_room(self):
+        with tempfile.TemporaryDirectory() as d:
+            dirs = [self._seat_tree(os.path.join(d, f"seat{i}"))
+                    for i in range(4)]
+            result = world.prepare_lan_seats(dirs, group=0,
+                                             authority="192.168.1.50")
+            self.assertEqual(result["authority"], "192.168.1.50")
+            self.assertEqual(result["capacity"], 4)
+            for slot, seat_dir in enumerate(dirs):
+                cfg = world.read_config(os.path.join(
+                    seat_dir, "game", "mkdxhook.ini"))
+                self.assertTrue(cfg.enabled)          # OnlineMatching = 1
+                self.assertEqual(cfg.service, "0")    # authority is external
+                self.assertEqual(cfg.host, "192.168.1.50")
+                self.assertEqual(cfg.bind, "127.0.0.1")
+                self.assertEqual(cfg.capacity, 4)
+                self.assertEqual(cfg.mode, "lan")
+                self.assertEqual(cfg.peer_seed, f"arcadegdx-lan-slot{slot}")
+            with self.assertRaises(world.WorldError):
+                world.prepare_lan_seats(dirs, group=0, authority="  ")
+
     def test_verify_detects_duplicate_cabinet_id(self):
         with tempfile.TemporaryDirectory() as d:
             dirs = [self._seat_tree(os.path.join(d, f"seat{i}"))

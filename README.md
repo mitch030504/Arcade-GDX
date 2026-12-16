@@ -535,7 +535,28 @@ cabinet normally:
 The rendezvous shape above (`OnlineMatching = 1`, `WorldMode = lan`) works
 too and reassigns group/slot from the authority at every launch; use
 `lan-prepare` for the no-server direct shape, or to pre-seed distinct data
-folders.
+folders. With **four cabinets prefer the authority shape**: one LAN machine
+runs the fork's own authority/relay (no internet needed),
+
+```sh
+python3 run.py online serve --bind 0.0.0.0 --relay-host <that-machine-ip>
+```
+
+and the seats are prepared to queue into it -
+
+```sh
+python3 run.py online lan-prepare --authority <that-machine-ip> \
+    --seat-data /path/seat1-data --seat-data /path/seat2-data \
+    --seat-data /path/seat3-data --seat-data /path/seat4-data
+```
+
+- which sets `OnlineMatching = 1`, `WorldService = 0`,
+  `WorldHost = <that-machine-ip>` on every seat. Each launcher then waits for
+  the full 4-cabinet room **before** booting the guest, so the room is already
+  held while the cabinets boot and the game cannot split them into two
+  2-cabinet rooms. Direct LAN (no authority) still works for 2 cabinets and
+  can pair 4, but the game's own matching window decides and a slow boot can
+  split the set.
 
 ### If a cabinet drops mid-race
 

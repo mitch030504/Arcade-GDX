@@ -1044,7 +1044,8 @@ def verify_lan_seats(seat_data_dirs: list[str],
 
 
 def prepare_lan_seats(seat_data_dirs: list[str],
-                      group: int = 0) -> dict[str, Any]:
+                      group: int = 0,
+                      authority: str | None = None) -> dict[str, Any]:
     """Prepare 2 or 4 built seat installs for direct LAN play.
 
     Seat *i* (in the order given) becomes Cabinet ID *i* in LAN group
@@ -1054,9 +1055,18 @@ def prepare_lan_seats(seat_data_dirs: list[str],
     ``WorldCapacity``.  ``OnlineMatching`` is left as-is (direct LAN play
     does not need the authority; flip it on for the rendezvous/relay shape,
     where the authority reassigns group/slot at every launch anyway).
-    Distinct data folders are required: two seats pointing at one install
-    would silently share one Cabinet ID.  The set is verified by reading
-    every file back (:func:`verify_lan_seats`) before returning.
+
+    ``authority`` is the address of a host running ``online serve`` (the
+    fork's own GN authority/relay, no internet needed).  When given, each
+    seat is instead prepared for that rendezvous shape: ``OnlineMatching = 1``
+    so the launcher queues every seat and waits for the full room before
+    booting the guests, with ``WorldHost = authority`` and
+    ``WorldService = 0`` (the service is external).  This is the reliable
+    shape for four cabinets: the room is held by the authority while the
+    cabinets boot, so the game's own matching window cannot close on the
+    first pair.  Distinct data folders are required: two seats pointing at
+    one install would silently share one Cabinet ID.  The set is verified by
+    reading every file back (:func:`verify_lan_seats`) before returning.
     """
     plan = lan_seat_plan(len(seat_data_dirs), group)
     seen: set[str] = set()
@@ -1081,10 +1091,20 @@ def prepare_lan_seats(seat_data_dirs: list[str],
         set_ini_option(item["ini_path"], "Network", "WorldMode", "lan")
         set_ini_option(item["ini_path"], "Network", "WorldCapacity",
                        str(len(plan)))
+        if authority:
+            host = str(authority).strip()
+            if not host:
+                raise WorldError("authority host must not be empty")
+            set_ini_option(item["ini_path"], "Options", "OnlineMatching", "1")
+            set_ini_option(item["ini_path"], "Network", "WorldService", "0")
+            set_ini_option(item["ini_path"], "Network", "WorldHost", host)
+            set_ini_option(item["ini_path"], "Network", "WorldBind",
+                           "127.0.0.1")
         prepared.append({**item, "slot": seat_plan["slot"],
                          "prepare": info})
     verified = verify_lan_seats(seat_data_dirs, group=int(group))
     return {"group": int(group), "capacity": len(plan),
+            "authority": authority or None,
             "seats": prepared, "verified": verified}
 
 
@@ -2003,6 +2023,10 @@ def main(argv: Optional[list[str]] = None) -> int:
              "(unique Cabinet IDs, one group; seat order = Cabinet ID order)")
     p_lan.add_argument("--group", type=int, default=0,
                        help="shared LAN group 0..255 (default 0)")
+    p_lan.add_argument("--authority", default="",
+                       help="host running 'online serve'; prepare the seats "
+                            "for the authority-held room instead of direct "
+                            "LAN (recommended for 4 cabinets)")
     p_lan.add_argument("--seat-data", action="append", required=True,
                        metavar="DIR",
                        help="one cabinet's data folder; repeat 2 or 4 times")
@@ -2021,7 +2045,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.command in ("lan-prepare", "lan-verify"):
         try:
             if args.command == "lan-prepare":
-                result = prepare_lan_seats(args.seat_data, group=args.group)
+                result = prepare_lan_seats(args.seat_data, group=args.group,
+                                           authority=args.authority or None)
             else:
                 result = verify_lan_seats(
                     args.seat_data,
