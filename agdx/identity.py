@@ -29,13 +29,20 @@ Where things live
 
       points = coins + 25*races + 50*wins + bonus_points
 
-  ``coins`` stays 0 for a purely local card in the fork (the fork server does
-  not extract a coin field from the guest save; it is only adopted from a
-  remote identity). ``record_result`` applies the same local merit rule as
-  the main project (first place 12, then 2 less per place). The plate surface
-  is the configurator's Banapass tab plus ``identity show`` JSON; the guest
-  renders its own HUD from its profile, so **no guest-visible rank plate is
-  claimed** and no guest field/route is added.
+  ``coins`` comes from the guest save's displayed wallet slot
+  (``/player/saveData`` row31[25] = ``/player/getData`` row32[27] =
+  ``[player+0xE4]``; see ``GUEST_COIN_INDEX``). ``record_result`` applies the
+  same local merit rule as the main project (first place 12, then 2 less per
+  place). The plate surface is the configurator's Banapass tab plus
+  ``identity show`` JSON.
+* Guest rank (E8): the guest recomputes its title from the per-class counters
+  at ``[0xEAEE5C]+0x21C0/+0x21EC/+0x2218/+0x2244``. The only loader of those
+  counters is ``L_0075C980`` and its source is
+  ``clHttpReq_CommonInfo::vector_16DC``, which no instruction in v1.18.16 ever
+  populates (only the constructor, the per-request reset and the destructor
+  touch it). There is therefore **no WAN response root, row slot or route**
+  that can inject a rank into the guest; the rank remains a companion surface
+  (GUI plate, clone record) and the guest rank is session-local.
 * Guest-visible name (C4): ``/player/getData`` row32[0] is the guest's own
   player-name slot. When an explicit OnlineName is set, the fork server
   serves it there so the game's HUD, name entry and card profile show it
@@ -317,7 +324,11 @@ def resolve(card: dict[str, Any]) -> dict[str, Any]:
     """Resolve name/rank/plate for a card document. Does not mutate it."""
     stored = _stored(card)
     online, source = _online_source(card, stored)
-    coins = max(0, _int(stored.get("coins"), 0))
+    guest_coins = max(0, _int(stored.get("coins"), 0))
+    override = stored.get("coins_override")
+    override = override if isinstance(override, int) and not isinstance(override, bool) \
+        and 0 <= override <= MAX_COINS else None
+    coins = override if override is not None else guest_coins
     races = max(0, _int(stored.get("races"), 0))
     wins = max(0, _int(stored.get("wins"), 0))
     bonus = _int(stored.get("bonus_points"), 0)
@@ -350,6 +361,9 @@ def resolve(card: dict[str, Any]) -> dict[str, Any]:
         "races": races,
         "wins": wins,
         "coins": coins,
+        "guest_coins": guest_coins,
+        "coins_override": override,
+        "coins_source": "override" if override is not None else "card",
         "bonus_points": bonus,
         "points_breakdown": {
             "coins": coins,
@@ -481,9 +495,21 @@ def note_player_registered(card: dict[str, Any],
 # it first, and the live row starts with the name ("PLAYER").  Serving an
 # explicit OnlineName there is the one guest-visible identity field that needs
 # no guest patch.  Rank is NOT a row field: the guest recomputes it from the
-# per-class counters it loads from the profile, so it cannot be set by naming
-# a row slot.
+# per-class counters it loads from the profile, and that load path is dead in
+# v1.18.16 (see the module docstring).
 GUEST_NAME_INDEX = 0
+
+# /player/getData row32 -> [0xEAEE5C] player object, proven in L_0070CFD0:
+#   0x0070E0ED parses row32[27] and L_00473EF0 copies it to player+0xE4
+#   (0x0070E237); player+0xE4 is the persisted wallet (race Mario Coins are
+#   added at 0x7E45EE; the menu mirrors it to +0x250 at 0x75D2B2 and the
+#   MarioCoin scene reads that mirror at 0x74FFDF).
+# /player/saveData row31 is merged into row32 as row32[i + 2] = row31[i]
+# (services/mkdx_auth/wan_profile.py), so row32[27] is save row31[25].
+GUEST_COIN_INDEX = 27
+GUEST_COIN_SAVE_INDEX = 25
+GUEST_COIN_BASE_INDEX = 26
+MAX_COINS = 999_999_999
 
 # /player/saveData[5][0] is the per-class record list
 # [class, races, wins, losses, streak] (docs/plans/re/progression-economy.md).
@@ -503,6 +529,74 @@ def explicit_online_name(card: dict[str, Any]) -> str:
 def guest_name_override(card: dict[str, Any]) -> str:
     """Name to serve in the guest's row32[0], or ``""`` to keep the guest's."""
     return explicit_online_name(card)
+
+
+def normalize_coins(value: Any) -> int:
+    """Validate a coin total (0..MAX_COINS)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise IdentityError("coins must be an integer")
+    if not 0 <= value <= MAX_COINS:
+        raise IdentityError(f"coins must be between 0 and {MAX_COINS}")
+    return int(value)
+
+
+def set_coins(card: dict[str, Any], coins: Any,
+              *, now: Optional[int] = None) -> dict[str, Any]:
+    """Set (or clear, with ``None``) the explicit coin value served to the guest.
+
+    Only an explicit value is served in row32[27]; without it the guest keeps
+    its own saved wallet and only the companion plate uses the extracted total.
+    """
+    stored = ensure_identity(card, now=now)
+    if coins is None:
+        stored.pop("coins_override", None)
+    else:
+        stored["coins_override"] = normalize_coins(coins)
+    stored["updated_at"] = _now() if now is None else int(now)
+    return resolve(card)
+
+
+def guest_coin_override(card: dict[str, Any]) -> Optional[int]:
+    """Explicit coin value to serve in row32[27], or ``None`` to keep the guest's."""
+    value = _stored(card).get("coins_override")
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= MAX_COINS else None
+
+
+def guest_save_coins(save: Any) -> Optional[int]:
+    """The guest's displayed wallet from a /player/saveData body, or ``None``.
+
+    ``save[4][25]`` is row31[25] -> row32[27] -> [player+0xE4]; malformed,
+    negative or out-of-range slots are rejected rather than clamped.
+    """
+    try:
+        value = save[4][GUEST_COIN_SAVE_INDEX]
+    except (TypeError, IndexError, KeyError):
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    if not 0 <= value <= MAX_COINS:
+        return None
+    return value
+
+
+def observe_guest_coins(card: dict[str, Any], save: Any,
+                        *, now: Optional[int] = None) -> Optional[int]:
+    """Record the guest's wallet slot in the local identity.
+
+    This is an observation of the guest's own persisted coin field, never a
+    re-derivation: only a validated integer slot is accepted and an identical
+    replay stores the same value.  Returns the observed value or ``None``.
+    """
+    value = guest_save_coins(save)
+    if value is None:
+        return None
+    stored = ensure_identity(card, now=now)
+    stored["coins"] = value
+    stored["coins_seen_at"] = _now() if now is None else int(now)
+    stored["updated_at"] = _now() if now is None else int(now)
+    return value
 
 
 def _class_records(save: Any) -> dict[int, tuple[int, int, int, int]]:
@@ -1474,6 +1568,12 @@ def build_parser() -> argparse.ArgumentParser:
     card_args(setname)
     setname.add_argument("--name", required=True)
     setname.set_defaults(handler=_cmd_set_online_name)
+    setcoins = sub.add_parser(
+        "set-coins", help="set/clear the coin value served to the guest (row32[27])")
+    card_args(setcoins)
+    setcoins.add_argument("--coins", required=True,
+                          help="0..999999999, or empty to keep the guest's wallet")
+    setcoins.set_defaults(handler=_cmd_set_coins)
     result = sub.add_parser("result", help="record a local race result (position 1..8)")
     card_args(result)
     result.add_argument("--position", type=int, required=True)
@@ -1588,6 +1688,19 @@ def _cmd_bind(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
 def _cmd_set_online_name(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
     card = _load_selected(args, cards_dir, ini_path)
     resolved = set_online_name(card, args.name)
+    write_card(cards_dir, card)
+    _print(resolved)
+    return 0
+
+
+def _cmd_set_coins(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    card = _load_selected(args, cards_dir, ini_path)
+    raw = str(args.coins or "").strip()
+    try:
+        value = int(raw) if raw else None
+    except ValueError:
+        raise IdentityError("coins must be an integer 0..%d" % MAX_COINS)
+    resolved = set_coins(card, value)
     write_card(cards_dir, card)
     _print(resolved)
     return 0

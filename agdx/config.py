@@ -550,7 +550,8 @@ class BanapassTab(QWidget):
         for i, (k, t) in enumerate((("name", "Nome do cartão"), ("player", "Jogador no jogo"), ("amid", "AMID"),
                                     ("access", "Código de acesso"), ("chip", "Chip ID"), ("created", "Criado em"),
                                     ("used", "Último uso"), ("save", "Progresso salvo"),
-                                    ("online", "Nome online"), ("plate", "Placa de rank"),
+                                    ("online", "Nome online"), ("coins", "Moedas"),
+                                    ("plate", "Placa de rank"),
                                     ("account", "Conta local"))):
             dl.addWidget(QLabel(tx(t) + ":"), i, 0)
             l = QLabel("—"); l.setTextInteractionFlags(Qt.TextSelectableByMouse); l.setWordWrap(True)
@@ -564,6 +565,14 @@ class BanapassTab(QWidget):
         onrow.addWidget(self.online_edit, 1); onrow.addWidget(b_on)
         right.addLayout(onrow)
         self._online_for = None
+        coinrow = QHBoxLayout()
+        self.coins_edit = QLineEdit()
+        self.coins_edit.setPlaceholderText(tx("Moedas (vazio = as do jogo)"))
+        b_coins = QPushButton(tx("Definir moedas")); b_coins.clicked.connect(self.set_coins)
+        b_coins_clear = QPushButton(tx("Usar as do jogo")); b_coins_clear.clicked.connect(self.clear_coins)
+        coinrow.addWidget(self.coins_edit, 1); coinrow.addWidget(b_coins); coinrow.addWidget(b_coins_clear)
+        right.addLayout(coinrow)
+        self._coins_for = None
         act = QHBoxLayout()
         self.b_use = QPushButton("✔ " + tx("Usar este cartão")); self.b_use.clicked.connect(self.activate)
         self.b_insert = QPushButton("💳 " + tx("Encostar cartão no leitor")); self.b_insert.clicked.connect(self.insert)
@@ -662,6 +671,9 @@ class BanapassTab(QWidget):
         r = idmod.resolve(c)
         hint = {"player": tx("nome no jogo"), "card": tx("nome do cartão")}.get(r["online_name_source"], "")
         self.f["online"].setText(r["online_name"] + (f" ({hint})" if hint else ""))
+        self.f["coins"].setText(
+            f"{r['coins']} ({tx('definido')})" if r["coins_override"] is not None
+            else f"{r['coins']} ({tx('do jogo')})")
         self.f["plate"].setText(f"{r['plate_label']} · {r['rank_name']} · {r['rank_points']} pts"
                                 f" · save rev {r['card_save']['revision']}")
         self.f["plate"].setStyleSheet(
@@ -671,6 +683,9 @@ class BanapassTab(QWidget):
             # Só troca o campo ao trocar de cartão (não apagar o que está sendo digitado).
             self._online_for = c["access_code"]
             self.online_edit.setText(r["online_name"] if r["online_name_source"] == "explicit" else "")
+        if self._coins_for != c["access_code"]:
+            self._coins_for = c["access_code"]
+            self.coins_edit.setText(str(r["coins_override"]) if r["coins_override"] is not None else "")
 
     def set_online_name(self):
         c = self.sel()
@@ -684,6 +699,29 @@ class BanapassTab(QWidget):
         self.reload(keep=c["access_code"])
         name = r["online_name"]
         self.win.status.setText("✔ " + tx("Nome online definido: {name}", name=name))
+
+    def set_coins(self):
+        c = self.sel()
+        if not c: return
+        raw = self.coins_edit.text().strip()
+        try:
+            value = int(raw) if raw else None
+        except ValueError:
+            QMessageBox.warning(self, tx("Moedas"), tx("Moedas devem ser um número inteiro.")); return
+        fresh = next((x for x in load_cards() if x["access_code"] == c["access_code"]), c)
+        try:
+            r = idmod.set_coins(fresh, value)
+        except idmod.IdentityError as e:
+            QMessageBox.warning(self, tx("Moedas"), str(e)); return
+        write_card(fresh)
+        self.reload(keep=c["access_code"])
+        self.win.status.setText("✔ " + (
+            tx("Moedas definidas: {n}", n=r["coins"]) if value is not None
+            else tx("Moedas do jogo em uso")))
+
+    def clear_coins(self):
+        self.coins_edit.setText("")
+        self.set_coins()
 
     def set_active(self, c, quiet=False):
         cfg = self.win.cfg

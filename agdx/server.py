@@ -157,13 +157,18 @@ def h_store(key):
                 # Resultado da corrida no fim do crédito: os contadores por
                 # classe do próprio save do jogo avançam a conta local
                 # (agdx/identity.py observe_guest_save). Repetição idêntica não
-                # conta de novo; moedas não são extraídas (slot em aberto).
+                # conta de novo.
                 observed = idmod.observe_guest_save(c, old_save, req)
                 if observed:
                     log(f"resultado do jogo: +{observed['races']} corrida(s), "
                         f"+{observed['wins']} vitoria(s), "
                         f"+{observed['merit']} merito, "
                         f"rank {observed['rank_points']} pts")
+                # Carteira exibida: row31[25] = row32[27] = [player+0xE4]
+                # (L_0070CFD0 0x70E0ED -> L_00473EF0 0x70E237).
+                coins = idmod.observe_guest_coins(c, req)
+                if coins is not None:
+                    log(f"moedas do jogo: {coins}")
             c.setdefault("data", {})[key] = req
             c["data"][key + "_time"] = int(time.time())
             if key == "player_save":
@@ -191,6 +196,14 @@ def h_player_get(path, req):
             guest_name = idmod.guest_name_override(c)
             if guest_name:
                 P[idmod.GUEST_NAME_INDEX] = guest_name
+            # row32[27] é a carteira exibida ([player+0xE4], ver
+            # agdx/identity.py GUEST_COIN_INDEX). Só um valor explícito do
+            # perfil substitui a carteira do jogo; sem ele nada muda.
+            guest_coins = idmod.guest_coin_override(c)
+            if guest_coins is not None and len(P) > idmod.GUEST_COIN_INDEX \
+                    and isinstance(P[idmod.GUEST_COIN_INDEX], int) \
+                    and not isinstance(P[idmod.GUEST_COIN_INDEX], bool):
+                P[idmod.GUEST_COIN_INDEX] = guest_coins
             log(f"progresso carregado: {c.get('player_name', '?')}")
             return [0] + rec
     return [0]

@@ -227,6 +227,77 @@ class GuestSurfaceTests(unittest.TestCase):
         self.assertEqual(summary["rank_points"], 25 * 3 + 50 * 2 + 24)
 
 
+class GuestCoinTests(unittest.TestCase):
+    """The displayed wallet slot: row31[25] -> row32[27] -> [player+0xE4]."""
+
+    def _save(self, slot25=72, slot24=22):
+        save = save_payload()
+        save[4][24] = slot24
+        save[4][25] = slot25
+        return save
+
+    def test_save_coin_slot_is_the_displayed_wallet(self):
+        self.assertEqual(idmod.GUEST_COIN_SAVE_INDEX, 25)
+        self.assertEqual(idmod.GUEST_COIN_INDEX, 27)
+        self.assertEqual(idmod.guest_save_coins(self._save()), 72)
+        # row32[26] (save[24]) is the other half of the pair, not the
+        # displayed wallet: changing it alone changes nothing.
+        self.assertEqual(idmod.guest_save_coins(self._save(slot24=999)), 72)
+
+    def test_save_coin_slot_rejects_malformed_values(self):
+        for bad in ("72", True, -1, idmod.MAX_COINS + 1, None):
+            save = self._save()
+            save[4][25] = bad
+            self.assertIsNone(idmod.guest_save_coins(save), bad)
+        self.assertIsNone(idmod.guest_save_coins(None))
+        self.assertIsNone(idmod.guest_save_coins([0, 0, 0, 0]))
+        self.assertIsNone(idmod.guest_save_coins([0, 0, 0, 0, [0] * 25]))
+        self.assertEqual(idmod.guest_save_coins(self._save(slot25=idmod.MAX_COINS)),
+                         idmod.MAX_COINS)
+
+    def test_observe_guest_coins_stores_the_wallet(self):
+        card = make_card(player_name="MARIO")
+        self.assertEqual(idmod.observe_guest_coins(card, self._save()), 72)
+        r = idmod.resolve(card)
+        self.assertEqual((r["coins"], r["guest_coins"], r["coins_override"]),
+                         (72, 72, None))
+        # Replay is idempotent.
+        self.assertEqual(idmod.observe_guest_coins(card, self._save()), 72)
+        self.assertEqual(idmod.resolve(card)["coins"], 72)
+        # A malformed save never erases the stored wallet.
+        self.assertEqual(idmod.observe_guest_coins(card, [0, 0, 0, 0, [0] * 25]), None)
+        self.assertEqual(idmod.resolve(card)["coins"], 72)
+
+    def test_explicit_coins_override_wins_and_can_be_cleared(self):
+        card = make_card(player_name="MARIO")
+        idmod.observe_guest_coins(card, self._save(slot25=72))
+        self.assertIsNone(idmod.guest_coin_override(card))
+        r = idmod.set_coins(card, 500)
+        self.assertEqual((r["coins"], r["guest_coins"], r["coins_override"],
+                          r["coins_source"]), (500, 72, 500, "override"))
+        self.assertEqual(idmod.guest_coin_override(card), 500)
+        # A later guest save updates the extracted wallet but not the override.
+        idmod.observe_guest_coins(card, self._save(slot25=99))
+        r = idmod.resolve(card)
+        self.assertEqual((r["coins"], r["guest_coins"], r["coins_override"]),
+                         (500, 99, 500))
+        # Rank points use what the guest would see (the override).
+        self.assertEqual(r["points_breakdown"]["coins"], 500)
+        r = idmod.set_coins(card, None)
+        self.assertEqual((r["coins"], r["coins_override"], r["coins_source"]),
+                         (99, None, "card"))
+        self.assertIsNone(idmod.guest_coin_override(card))
+
+    def test_set_coins_validation(self):
+        card = make_card()
+        for bad in (-1, idmod.MAX_COINS + 1, True, "5", 1.5):
+            with self.assertRaises(idmod.IdentityError):
+                idmod.set_coins(card, bad)
+        self.assertEqual(idmod.set_coins(card, 0)["coins"], 0)
+        self.assertEqual(idmod.set_coins(card, idmod.MAX_COINS)["coins"],
+                         idmod.MAX_COINS)
+
+
 class LocalStoreTests(unittest.TestCase):
     def test_identity_travels_with_exported_card_file(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
@@ -458,6 +529,36 @@ class ServerStampTests(unittest.TestCase):
         self.assertEqual(reply[1][0], "ONLINE-1")
         self.assertEqual(self._card_file()["player_name"], "MARIO")
 
+    def test_player_get_serves_explicit_coins_in_displayed_slot(self):
+        server = self.server
+        save = save_payload(row_name="MARIO")
+        save[4][24], save[4][25] = 22, 72      # row32[26] / row32[27]
+        card = make_card(player_name="MARIO")
+        card["data"] = {"player_save": save}
+        idmod.write_card(self.cards, card)
+        reply = server.h_player_get("/player/getData", [])
+        self.assertEqual(reply[0], 0)
+        # Without an explicit value the guest's own wallet is untouched.
+        self.assertEqual((reply[1][26], reply[1][27]), (22, 72))
+        doc = self._card_file()
+        idmod.set_coins(doc, 555)
+        idmod.write_card(self.cards, doc)
+        reply = server.h_player_get("/player/getData", [])
+        self.assertEqual((reply[1][26], reply[1][27]), (22, 555))
+        # Only the reply is overridden; the saved card keeps the guest wallet.
+        self.assertEqual(self._card_file()["data"]["player_save"][4][25], 72)
+
+    def test_save_data_extracts_the_displayed_wallet(self):
+        server = self.server
+        card = make_card(player_name="MARIO")
+        idmod.write_card(self.cards, card)
+        save = save_payload()
+        save[4][24], save[4][25] = 22, 72
+        server.h_store("player_save")("/player/saveData", save)
+        doc = self._card_file()
+        self.assertEqual(doc["identity"]["coins"], 72)
+        self.assertEqual(idmod.resolve(doc)["rank_points"], 72)
+
     def test_save_data_advances_identity_from_guest_result_counters(self):
         server = self.server
         card = make_card(player_name="MARIO")
@@ -510,6 +611,21 @@ class CliTests(unittest.TestCase):
             # Validation error: exit 4, nothing on stdout JSON success path.
             rc, out, err = self._run(base + ["set-online-name", "--access", ACCESS,
                                              "--name", "X" * 40])
+            self.assertEqual(rc, 4)
+            self.assertIn("local", err)
+            # Coins: an explicit value is served to the guest; empty clears it.
+            rc, out, err = self._run(base + ["set-coins", "--access", ACCESS,
+                                             "--coins", "1234"])
+            self.assertEqual(rc, 0, err)
+            r = json.loads(out)
+            self.assertEqual((r["coins"], r["coins_override"]), (1234, 1234))
+            rc, out, err = self._run(base + ["set-coins", "--access", ACCESS,
+                                             "--coins", ""])
+            self.assertEqual(rc, 0, err)
+            r = json.loads(out)
+            self.assertIsNone(r["coins_override"])
+            rc, out, err = self._run(base + ["set-coins", "--access", ACCESS,
+                                             "--coins", "-3"])
             self.assertEqual(rc, 4)
             self.assertIn("local", err)
 
