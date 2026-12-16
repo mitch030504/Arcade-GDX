@@ -171,6 +171,59 @@ EN = {
     "Esse arquivo não é um cartão Banapass exportado por aqui.": "That file isn't a Banapass card exported from here.",
     "Já existe um cartão com esse código. Substituir pelo arquivo importado?":
         "A card with that code already exists. Replace it with the imported file?",
+    # clone battles tab (E7)
+    "Batalhas de clone": "Clone battles",
+    "Batalhas de clone (o servidor local entrega os clones ao jogo)":
+        "Clone battles (the local server hands clones to the game)",
+    "Liga a entrega dos clones de recompdata/clones na resposta /avatar/getData do jogo. "
+    "É o formato local mkdx-clone/1; a corrida de desafio (sel=34) ainda não foi verificada ao vivo no fork":
+        "Hands the clones in recompdata/clones to the game in its /avatar/getData reply. "
+        "This is the local mkdx-clone/1 format; the challenge race (sel=34) is not live-verified in the fork yet",
+    "Cada cartão pode ter <b>um clone</b> (arquivo em <code>recompdata/clones</code>, "
+    "esquema <code>mkdx-clone/1</code>). Com <b>CloneBattles</b> ligado nas Opções, o "
+    "servidor local entrega os clones ao jogo em <code>/avatar/getData</code>. Isto é o "
+    "nosso formato local — não é o esquema do TeknoParrot nem um dado da Namco. "
+    "A corrida de desafio do clone (sel=34) ainda não foi verificada ao vivo no fork; "
+    "o trace gravado aqui é só uma volta sintética de exemplo.":
+        "Each card can have <b>one clone</b> (a file in <code>recompdata/clones</code>, "
+        "<code>mkdx-clone/1</code> schema). With <b>CloneBattles</b> on in Options, the "
+        "local server hands the clones to the game in <code>/avatar/getData</code>. This is our local "
+        "format — not the TeknoParrot schema and not Namco data. "
+        "The clone challenge race (sel=34) is not live-verified in the fork yet; "
+        "the trace recorded here is just one synthetic example lap.",
+    "Atualizar": "Refresh",
+    "Clone selecionado": "Selected clone",
+    "Nome": "Name",
+    "Dono (cartão)": "Owner (card)",
+    "Revisão": "Revision",
+    "Desafios (V/D)": "Challenges (W/L)",
+    "desafios": "challenges",
+    "Itens": "Items",
+    "Estilo": "Style",
+    "Voltas (ms)": "Laps (ms)",
+    "Trace (hash)": "Trace (hash)",
+    "Atualizado em": "Updated",
+    "Gravar clone do cartão ativo": "Record the active card's clone",
+    "Personagem": "Character",
+    "Kart": "Kart",
+    "Cor do kart": "Kart color",
+    "Velocidade (milésimos)": "Speed (thousandths)",
+    "Deriva (milésimos)": "Drift (thousandths)",
+    "Largada (milésimos)": "Start dash (thousandths)",
+    "Inteligência": "Intelligence",
+    "Volta (ms)": "Lap (ms)",
+    "Itens (id/nível)": "Items (id/level)",
+    "Gravar clone": "Record clone",
+    "Clone": "Clone",
+    "Importar clone": "Import clone",
+    "Exportar clone": "Export clone",
+    "Excluir clone": "Delete clone",
+    "Dono do clone importado (código do cartão):": "Owner of the imported clone (card code):",
+    "Clone importado: {name}": "Clone imported: {name}",
+    "Clone gravado: {name}": "Clone recorded: {name}",
+    "Clone exportado para {path}": "Clone exported to {path}",
+    "Esse arquivo não é um clone mkdx-clone/1 válido.": "That file isn't a valid mkdx-clone/1 clone.",
+    "Excluir o clone de “{name}”?": "Delete {name}'s clone?",
     # main window
     "Controles, idioma e Banapass": "Controls, language and Banapass",
     "Controles e idioma": "Controls and language",

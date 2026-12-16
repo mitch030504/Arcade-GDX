@@ -41,6 +41,12 @@ cards that keep your progress, controller setup in a window, and the English fan
   to the internet and no real card is copied or faked.
 - 🪪 **Pick your card when the game asks.** A window opens (the game pauses) to use, create or
   delete a card, or play as a guest — with the keyboard, the mouse or a controller.
+- 👥 **Clone battles (experimental).** Each Banapass card can record one clone
+  (`mkdx-clone/1`, in `recompdata/clones/`); with `CloneBattles` on, the local server
+  hands the clones to the game's own `/avatar/getData` clone flow. Record, import,
+  export and challenge clones from **Controls & Banapass → Clone battles** or
+  `run.py clone …`. See [docs/clone-battle.md](docs/clone-battle.md) for what is
+  proven vs. still live-unverified (the `sel=34` challenge race).
 - ⏸️ **Start + Select pauses** and asks whether to keep playing or save and quit.
   Quitting backs up your cards first.
 - 🎮 **Controls in a window.** Keyboard, Xbox/PlayStation controllers and wheels, several inputs per
@@ -331,6 +337,29 @@ ports stay inside its seat segment. Configuration, wire protocol and boundary
 details are in `agdx/world.py` and `agdx/world_gn.py` (the latter is our
 independent protocol implementation, vendored for the fork).
 
+## Clone battles (experimental)
+
+Each card can record **one clone**: its identity, kart/item loadout,
+driving style and a bounded driving trace, in our own `mkdx-clone/1`
+format (records live in `recompdata/clones/`, one JSON file per card).
+With `[Options] CloneBattles = 1` the local Banapass server answers the
+guest's `/avatar/getData` from that store — the 24-field clone element the
+guest's own parser (`0x705870`) and materialiser (`0x7602F0`) consume —
+excluding the current card's own clone and capped at the guest's three
+runtime slots. It is our local format, not TeknoParrot's clone schema and
+not a retail service body; the dedicated clone challenge race (`sel=34`)
+and result screens are **not live-verified in the fork yet**. Full
+proven-vs-gap table, record schema and CLI in
+[docs/clone-battle.md](docs/clone-battle.md).
+
+```sh
+python3 run.py clone record --owner <access_code> --trace trace.json
+python3 run.py clone list --exclude <access_code>
+python3 run.py clone export --owner <access_code> --out mario.clone.json
+python3 run.py clone import mario.clone.json
+python3 run.py clone to-guest mario.clone.json   # the /avatar/getData body
+```
+
 ## Where things go
 
 ```
@@ -339,6 +368,7 @@ recompdata/                ← next to the program, or the folder RecompLauncher
 │   ├── mkdxhook.ini       controls and options
 │   └── mkdxhook.log       loader log
 ├── cards/                 Banapass cards (your progress)
+├── clones/                clone-battle records, one per card (mkdx-clone/1)
 ├── saves/F, saves/G       the game's own data drives
 ├── pfx/                   Wine prefix (Linux)
 ├── cache/                 the downloaded translation

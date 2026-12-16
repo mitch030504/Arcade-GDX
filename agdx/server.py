@@ -292,6 +292,37 @@ def h_default(path, req):
     return [0]
 
 
+def h_avatar_get_data(path, req):
+    """Clone battles (E7): the guest's /avatar/getData clone element.
+
+    The guest parses reply[1] as an array of 24-element clones (decoded in
+    the main project from 0x705870; see agdx/clone.py).  The fork used to
+    answer [0] here (h_default). With [Options] CloneBattles = 1 the local
+    clone store (recompdata/clones) supplies the clones, newest first and
+    capped at the guest's three 0x9C runtime slots, excluding the current
+    card's own clone. The guest's 11-element request summary is not parsed
+    beyond that exclusion. Disabled or on any error the reply is the
+    guest-shaped empty [0, []] so the player flow never breaks.
+    """
+    try:
+        from .clone import CloneStore, guest_reply_for_store, read_clone_config
+        cfg = read_clone_config(INI)
+        if not cfg.enabled:
+            return [0, []]
+        store = CloneStore(cfg.clones_dir,
+                           card_resolver=lambda owner: find_card(access=owner) if owner else None)
+        card = current_card()
+        exclude = str(card.get("access_code", "")) if card else ""
+        body = guest_reply_for_store(store, exclude_owner=exclude,
+                                     limit=cfg.max_guest_clones)
+        log(f"batalhas de clone: {len(body[1])} clone(s) em /avatar/getData "
+            f"(atual excluido: {exclude or '-'}, arquivos ignorados: {store.skipped})")
+        return body
+    except Exception as e:
+        log(f"batalhas de clone: erro em /avatar/getData: {e!r} (resposta vazia)")
+        return [0, []]
+
+
 def h_status(path, req):
     # [resultado, versão de eventos, versão de conteúdo, versão de evento TA, servidor ativo (1)]
     return [0, 0, 0, 0, 1]
@@ -423,7 +454,7 @@ HANDLERS = {
     "/judgement/getData": h_judgement_get,
     "/player/getData": h_player_get,
     "/player/saveData": h_store("player_save"),
-    "/avatar/getData": h_default,
+    "/avatar/getData": h_avatar_get_data,
 }
 
 

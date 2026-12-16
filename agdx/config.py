@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QWidget, QButtonGroup, QSizePolicy)
 
 from . import identity as idmod, paths, plat, resolution
+from . import clone as clone_plane
 from .i18n import tx
 
 HOME = os.path.expanduser("~")
@@ -784,6 +785,233 @@ class BanapassTab(QWidget):
             self.reload()
 
 
+class CloneTab(QWidget):
+    """Clone battles (E7): local mkdx-clone/1 records, one per Banapass card.
+
+    Storage/GUI only: with [Options] CloneBattles = 1 the local server hands
+    these records to the guest's /avatar/getData (agdx/clone.py, agdx/server.py).
+    Import/export move records between seats/installations. Recording here
+    uses a single synthetic lap as the trace placeholder; record a real trace
+    with `run.py clone record --trace ...` for that.
+    """
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        root = QVBoxLayout(self)
+        info = QLabel(tx("Cada cartão pode ter <b>um clone</b> (arquivo em <code>recompdata/clones</code>, "
+                         "esquema <code>mkdx-clone/1</code>). Com <b>CloneBattles</b> ligado nas Opções, o "
+                         "servidor local entrega os clones ao jogo em <code>/avatar/getData</code>. Isto é o "
+                         "nosso formato local — não é o esquema do TeknoParrot nem um dado da Namco. "
+                         "A corrida de desafio do clone (sel=34) ainda não foi verificada ao vivo no fork; "
+                         "o trace gravado aqui é só uma volta sintética de exemplo."))
+        info.setWordWrap(True); root.addWidget(info)
+
+        body = QHBoxLayout(); root.addLayout(body, 1)
+        left = QVBoxLayout(); body.addLayout(left, 3)
+        self.list = QListWidget(); self.list.currentRowChanged.connect(self.show_record)
+        left.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        for text, fn in (("Atualizar", self.reload), ("Importar…", self.import_clone),
+                         ("Exportar…", self.export_clone), ("Excluir", self.delete_clone),
+                         ("Abrir pasta", self.open_dir)):
+            b = QPushButton(tx(text)); b.clicked.connect(fn); row.addWidget(b)
+        left.addLayout(row)
+        self.active_l = QLabel(); self.active_l.setWordWrap(True); left.addWidget(self.active_l)
+
+        right = QVBoxLayout(); body.addLayout(right, 4)
+        det = QGroupBox(tx("Clone selecionado")); dl = QGridLayout(det)
+        self.f = {}
+        for i, (k, t) in enumerate((("name", "Nome"), ("owner", "Dono (cartão)"),
+                                    ("revision", "Revisão"), ("record", "Desafios (V/D)"),
+                                    ("items", "Itens"), ("style", "Estilo"),
+                                    ("laps", "Voltas (ms)"), ("hash", "Trace (hash)"),
+                                    ("updated", "Atualizado em"))):
+            dl.addWidget(QLabel(tx(t) + ":"), i, 0)
+            l = QLabel("—"); l.setTextInteractionFlags(Qt.TextSelectableByMouse); l.setWordWrap(True)
+            dl.addWidget(l, i, 1); self.f[k] = l
+        right.addWidget(det)
+
+        form = QGroupBox(tx("Gravar clone do cartão ativo")); fl = QGridLayout(form)
+        self.sp = {}
+        def spin(key, label, lo, hi, value, row):
+            fl.addWidget(QLabel(tx(label) + ":"), row, 0)
+            s = QSpinBox(); s.setRange(lo, hi); s.setValue(value)
+            fl.addWidget(s, row, 1); self.sp[key] = s; return s
+        spin("chara", "Personagem", 0, 255, 0, 0)
+        spin("kart", "Kart", 0, 255, 0, 1)
+        spin("kart_color", "Cor do kart", 0, 255, 0, 2)
+        spin("speed_milli", "Velocidade (milésimos)", 0, 2000, 1000, 3)
+        spin("drift_milli", "Deriva (milésimos)", 0, 2000, 1000, 4)
+        spin("dash_milli", "Largada (milésimos)", 0, 1000, 0, 5)
+        spin("intelligence", "Inteligência", 0, 100, 0, 6)
+        spin("lap", "Volta (ms)", 1000, 3600000, 45000, 7)
+        self.item_spins = []
+        fl.addWidget(QLabel(tx("Itens (id/nível)") + ":"), 8, 0)
+        for n in range(3):
+            ident = QSpinBox(); ident.setRange(0, 999)
+            level = QSpinBox(); level.setRange(0, 99); level.setValue(1)
+            holder = QWidget(); hl = QHBoxLayout(holder); hl.setContentsMargins(0, 0, 0, 0)
+            hl.addWidget(ident); hl.addWidget(level); hl.addStretch(1)
+            fl.addWidget(holder, 8, 1 + n)
+            self.item_spins.append((ident, level))
+        self.b_record = QPushButton(tx("Gravar clone do cartão ativo"))
+        self.b_record.clicked.connect(self.record_clone)
+        fl.addWidget(self.b_record, 9, 0, 1, 4)
+        right.addWidget(form)
+        right.addStretch(1)
+
+        self.records = []
+        self.reload()
+
+    # ---------------------------------------------------------------- dados
+    def _store(self):
+        try:
+            cfg = clone_plane.read_clone_config(INI)
+            clones_dir = cfg.clones_dir
+        except clone_plane.CloneError:
+            clones_dir = paths.CLONES
+        return clone_plane.CloneStore(
+            clones_dir, card_resolver=lambda owner: clone_plane.load_card_by_access(owner))
+
+    def _active_card(self):
+        code = str(self.win.cfg.get("Card", "AccessCode", fallback="") or "")
+        return clone_plane.load_card_by_access(code) if code else None
+
+    def reload(self, keep=None):
+        try:
+            self.records = self._store().list()
+        except Exception:
+            self.records = []
+        self.list.blockSignals(True); self.list.clear()
+        sel = 0
+        for i, r in enumerate(self.records):
+            self.list.addItem(QListWidgetItem(
+                f"{r.get('display_name', '?')} — {tx('Revisão')} {r.get('revision', 1)} "
+                f"({r.get('wins', 0)}W/{r.get('losses', 0)}L)"))
+            if keep and r.get("clone_id") == keep:
+                sel = i
+        self.list.blockSignals(False)
+        if self.records:
+            self.list.setCurrentRow(sel); self.show_record(sel)
+        else:
+            for l in self.f.values(): l.setText("—")
+        card = self._active_card()
+        if card:
+            self.active_l.setText(tx("Cartão ativo: <b>{name}</b> ({code})",
+                                     name=card.get("name", ""), code=card.get("access_code", "")))
+        else:
+            self.active_l.setText("<span style='color:#e6a028'>"
+                                  + tx("Nenhum cartão ativo — escolha um e clique em “Usar este cartão”.") + "</span>")
+
+    def sel(self):
+        r = self.list.currentRow()
+        return self.records[r] if 0 <= r < len(self.records) else None
+
+    def show_record(self, r):
+        rec = self.records[r] if 0 <= r < len(self.records) else None
+        if not rec:
+            for l in self.f.values(): l.setText("—")
+            return
+        ident = rec.get("identity", {}) if isinstance(rec.get("identity"), dict) else {}
+        items = (rec.get("loadout") or {}).get("items", []) if isinstance(rec.get("loadout"), dict) else []
+        style = rec.get("style", {}) if isinstance(rec.get("style"), dict) else {}
+        trace = rec.get("trace", {}) if isinstance(rec.get("trace"), dict) else {}
+        self.f["name"].setText(str(ident.get("name") or rec.get("display_name", "")))
+        self.f["owner"].setText(str(rec.get("owner_id") or rec.get("account_id", "")))
+        self.f["revision"].setText(str(rec.get("revision", "")))
+        self.f["record"].setText(f"{rec.get('wins', 0)}W / {rec.get('losses', 0)}L / "
+                                 f"{rec.get('challenges', 0)} {tx('desafios')}")
+        self.f["items"].setText(", ".join(f"{it.get('id')}/{it.get('level')}" for it in items) or "—")
+        self.f["style"].setText("speed %s · drift %s · dash %s · int %s" % (
+            style.get("speed_rate", ""), style.get("drift_rate", ""),
+            style.get("start_dash", ""), style.get("intelligence", "")))
+        self.f["laps"].setText(", ".join(str(x) for x in trace.get("lap_times_ms", [])) or "—")
+        self.f["hash"].setText(str(rec.get("trace_hash", ""))[:16] + "…")
+        self.f["updated"].setText(str(rec.get("updated_at", "")))
+
+    # ---------------------------------------------------------------- ações
+    def record_clone(self):
+        card = self._active_card()
+        if not card:
+            QMessageBox.warning(self, tx("Gravar clone"), tx("Nenhum cartão ativo — escolha um e clique em “Usar este cartão”."))
+            return
+        owner = clone_plane.card_owner(card)
+        if not owner:
+            QMessageBox.warning(self, tx("Gravar clone"), tx("Nenhum cartão ativo — escolha um e clique em “Usar este cartão”."))
+            return
+        payload = {
+            "identity": {
+                "name": clone_plane.resolved_identity_for_card(card)["name"],
+                "chara": self.sp["chara"].value(), "chara_type": 0,
+                "kart": self.sp["kart"].value(), "kart_color": self.sp["kart_color"].value(),
+                "avatar_id": 0, "place_id": "JPN",
+            },
+            "loadout": {"items": [{"id": i.value(), "level": lv.value()}
+                                  for i, lv in self.item_spins]},
+            "style": {
+                "speed_rate": self.sp["speed_milli"].value() / 1000.0,
+                "drift_rate": self.sp["drift_milli"].value() / 1000.0,
+                "start_dash": self.sp["dash_milli"].value() / 1000.0,
+                "intelligence": self.sp["intelligence"].value(),
+            },
+            "trace": {"course_id": "", "mode": 1, "inputs": [], "lines": [],
+                      "lap_times_ms": [self.sp["lap"].value()], "items_used": []},
+        }
+        try:
+            rec = self._store().record(owner, payload,
+                                       resolved=clone_plane.resolved_identity_for_card(card))
+        except (clone_plane.CloneError, clone_plane.AvatarCloneError) as e:
+            QMessageBox.warning(self, tx("Gravar clone"), str(e)); return
+        self.win.status.setText("✔ " + tx("Clone gravado: {name}", name=rec.get("display_name", "")))
+        self.reload(keep=rec["clone_id"])
+
+    def import_clone(self):
+        path, _ = QFileDialog.getOpenFileName(self, tx("Importar clone"), HOME,
+                                              tx("Clone") + " (*.json)")
+        if not path: return
+        card = self._active_card()
+        default_owner = clone_plane.card_owner(card) if card else ""
+        owner, ok = QInputDialog.getText(self, tx("Importar clone"),
+                                         tx("Dono do clone importado (código do cartão):"),
+                                         text=default_owner)
+        if not ok or not owner.strip():
+            return
+        try:
+            imported = self._store().import_file(path, owner_id=owner.strip())
+        except (clone_plane.CloneError, clone_plane.AvatarCloneError, OSError, ValueError):
+            QMessageBox.warning(self, tx("Importar clone"),
+                                tx("Esse arquivo não é um clone mkdx-clone/1 válido.")); return
+        self.win.status.setText("✔ " + tx("Clone importado: {name}",
+                                          name=imported[0].get("display_name", "") if imported else ""))
+        self.reload(keep=imported[0]["clone_id"] if imported else None)
+
+    def export_clone(self):
+        rec = self.sel()
+        if not rec: return
+        path, _ = QFileDialog.getSaveFileName(
+            self, tx("Exportar clone"),
+            os.path.join(HOME, f"{rec.get('display_name', 'clone')}.clone.json"),
+            tx("Clone") + " (*.json)")
+        if path:
+            self._store().export_file(rec, path)
+            self.win.status.setText("✔ " + tx("Clone exportado para {path}", path=path))
+
+    def delete_clone(self):
+        rec = self.sel()
+        if not rec: return
+        if QMessageBox.question(self, tx("Excluir clone"),
+                                tx("Excluir o clone de “{name}”?", name=rec.get("display_name", ""))) != QMessageBox.Yes:
+            return
+        self._store().delete(str(rec.get("owner_id", "")), str(rec.get("clone_id", "")))
+        self.reload()
+
+    def open_dir(self):
+        store = self._store()
+        os.makedirs(store.dir, exist_ok=True)
+        plat.open_folder(store.dir)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -916,7 +1144,10 @@ class MainWindow(QMainWindow):
                  "Sem isso, o Wine troca a resolução e ao voltar do Alt+Tab a imagem fica no canto"),
                 ("OnlineMatching", "Partidas online (matching mundial, 2 ou 4 jogadores)", 0,
                  "Liga o serviço de matching/relay embutido (portas UDP 20200/20201) e a rede do assento. "
-                 "Abra 2 ou 4 instâncias com pastas de dados diferentes; [Network] WorldHost aponta para um servidor externo")):
+                 "Abra 2 ou 4 instâncias com pastas de dados diferentes; [Network] WorldHost aponta para um servidor externo"),
+                ("CloneBattles", "Batalhas de clone (o servidor local entrega os clones ao jogo)", 0,
+                 "Liga a entrega dos clones de recompdata/clones na resposta /avatar/getData do jogo. "
+                 "É o formato local mkdx-clone/1; a corrida de desafio (sel=34) ainda não foi verificada ao vivo no fork")):
             cb = QCheckBox(tx(text)); cb.setToolTip(tx(tip))
             cb.setChecked(self.cfg.getint("Options", key, fallback=default) == 1)
             cb.toggled.connect(self.on_opt)
@@ -985,6 +1216,8 @@ class MainWindow(QMainWindow):
         self.status = QLabel(""); btns.addWidget(self.status, 1)
         self.banapass = BanapassTab(self)
         self.tabs.addTab(self.banapass, "💳 Banapass")
+        self.clone_tab = CloneTab(self)
+        self.tabs.addTab(self.clone_tab, "👥 " + tx("Batalhas de clone"))
         b_def = QPushButton(tx("Restaurar padrão")); b_def.clicked.connect(self.defaults)
         self.b_save = QPushButton(tx("Salvar")); self.b_save.clicked.connect(self.save)
         b_play = QPushButton("▶  " + tx("Jogar")); b_play.clicked.connect(self.play)
@@ -1015,7 +1248,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network"):
+        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network", "Clone"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):

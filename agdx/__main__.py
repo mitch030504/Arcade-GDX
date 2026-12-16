@@ -14,6 +14,8 @@ Online matching: online serve|status|doctor (world authority/relay, see agdx/wor
 Local account identity (OnlineName, rank plate, card-save revision):
 identity show|bind|set-online-name|result|card-save|plates|login|create|
 remote-show|remote-card (see agdx/identity.py).
+Clone battles: clone record|list|show|challenge|history|delete|import|export|
+  to-guest|decode-reply|decode-hex|layout|stats (see agdx/clone.py).
 """
 import os
 import sys
@@ -107,6 +109,9 @@ def main(argv=None):
     if sub == "identity":
         from . import identity
         return identity.main(argv[1:]) or 0
+    if sub == "clone":
+        from . import clone
+        return clone.main(argv[1:]) or 0
     if sub == "_world_seat":
         from . import world
         return world.seat_child_main(argv[1:]) or 0

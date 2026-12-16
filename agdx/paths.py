@@ -61,6 +61,7 @@ CARDS = os.path.join(DATA, "cards")
 # credential: never copied into a card file, never carried over by
 # carry_over() (re-login after switching data folders).
 IDENTITY_TOKEN = os.path.join(DATA, "identity.token.json")
+CLONES = os.path.join(DATA, "clones")
 SERVER_LOG = os.path.join(DATA, "server.log")
 SETTINGS = os.path.join(DATA, "arcadegdx.ini")
 PFX = os.path.join(DATA, "pfx")
@@ -100,6 +101,8 @@ def carry_over():
             shutil.copytree(os.path.join(last, "cards"), CARDS, dirs_exist_ok=True)
             if not os.path.isdir(os.path.join(DATA, "saves")) and os.path.isdir(os.path.join(last, "saves")):
                 shutil.copytree(os.path.join(last, "saves"), os.path.join(DATA, "saves"))
+            if not os.path.isdir(CLONES) and os.path.isdir(os.path.join(last, "clones")):
+                shutil.copytree(os.path.join(last, "clones"), CLONES)
             moved = last
     except OSError:
         pass
