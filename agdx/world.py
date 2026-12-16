@@ -1475,6 +1475,9 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--slot", type=int, required=True)
     ap.add_argument("--fd", type=int, required=True)
     ap.add_argument("--tap-name", default="eth0")
+    ap.add_argument("--banapass-port", type=int, default=0,
+                    help="serve the seat's Banapass HTTP API on this "
+                         "namespace's loopback (0 = off)")
     ap.add_argument("guest", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
     guest = list(args.guest)
@@ -1485,12 +1488,19 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
         return 2
     comm = socket.socket(fileno=args.fd)
     tap_fd = -1
+    srv = None
     try:
         slot = int(args.slot)
         ip = seat_ip(slot)
         tap_name = args.tap_name or "eth0"
         tap_fd = _create_tap(tap_name)
         _run_ip("link", "set", "lo", "up")
+        if args.banapass_port > 0:
+            # The launcher's card server lives on the host's loopback, which
+            # this namespace cannot see.  Serve the same port here, before the
+            # guest starts, so the loader's WinHTTP calls reach it.
+            from . import server as banapass
+            srv = banapass.start(args.banapass_port)
         _run_ip("link", "set", tap_name, "address", seat_mac(slot))
         _run_ip("addr", "add", f"{ip}/24", "broadcast", GN_BROADCAST,
                 "dev", tap_name)
@@ -1528,6 +1538,12 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
         print(f"world seat helper: {exc}", file=sys.stderr)
         return 1
     finally:
+        if srv is not None:
+            try:
+                srv.shutdown()
+                srv.server_close()
+            except Exception:
+                pass
         if tap_fd >= 0:
             try:
                 os.close(tap_fd)
@@ -1542,6 +1558,7 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
 
 def start_seat_process(cmd: list[str], env: dict[str, str], cwd: str,
                        slot: int, tap_name: str = "eth0",
+                       banapass_port: int = 0,
                        timeout: float = 10.0) -> SeatProcess:
     """Start the seat helper under a rootless user+net namespace."""
     if paths.WINDOWS:
@@ -1556,9 +1573,10 @@ def start_seat_process(cmd: list[str], env: dict[str, str], cwd: str,
     parent_sock, child_sock = socket.socketpair(socket.AF_UNIX,
                                                 socket.SOCK_STREAM)
     flags = "-n" if os.geteuid() == 0 else "-Urn"
+    extra = ["--banapass-port", str(int(banapass_port))] if banapass_port else []
     helper = [unshare, flags, "--"] + paths.self_cmd(
         "_world_seat", "--slot", str(int(slot)), "--fd", str(child_sock.fileno()),
-        "--tap-name", tap_name, "--") + list(cmd)
+        "--tap-name", tap_name, *extra, "--") + list(cmd)
     try:
         proc = subprocess.Popen(helper, env=env, cwd=cwd,
                                 pass_fds=(child_sock.fileno(),))
@@ -1708,6 +1726,13 @@ class OnlineSession:
         return (host, int(relay["port"]), int(str(relay["room_id"]), 16),
                 bytes.fromhex(str(relay["key"])))
 
+    def _seat_banapass_port(self) -> int:
+        """The card-server port the guest dials, served inside the seat netns."""
+        from . import server as banapass
+        ini = (self.prepare_info.get("ini")
+               or self._paths.get("ini_path") or paths.INI)
+        return banapass.seat_port(ini)
+
     def spawn(self, cmd: list[str], env: dict[str, str], cwd: str) -> Any:
         """Launch the guest (TAP+relay bridge in netns mode) and heartbeats."""
         full_env = dict(env)
@@ -1719,7 +1744,8 @@ class OnlineSession:
             self._start_heartbeat()
             return subprocess.Popen(cmd, cwd=cwd, env=full_env)
         seat = start_seat_process(cmd, full_env, cwd, self.agent.slot,
-                                  tap_name=self.config.tap_name)
+                                  tap_name=self.config.tap_name,
+                                  banapass_port=self._seat_banapass_port())
         # Transfer TAP ownership to the bridge so close() cannot double-close.
         tap_fd = seat.tap_fd
         seat.tap_fd = -1

@@ -159,6 +159,10 @@ ROOM_ID_BYTES = 4
 DEFAULT_QUEUE_TTL = 60.0
 DEFAULT_MEMBER_TTL = 45.0
 DEFAULT_RESULT_TTL = 900.0
+# A closed room is kept this long so a late status/result query can still
+# name it; after that it is purged from the authority table (and its relay
+# room is already gone).  A reused peer identity must never resolve it.
+DEFAULT_ROOM_TTL = 900.0
 DEFAULT_PEER_TTL = 300.0
 MAX_ROOMS = 256
 MAX_FRAMES_PER_ROOM_HELD = 0
@@ -753,6 +757,7 @@ class Room:
     state: str = "forming"
     started_at: float = 0.0
     finished_at: float = 0.0
+    closed_at: float = 0.0
     history: list[dict[str, Any]] = field(default_factory=list)
     commit: Optional[dict[str, Any]] = None
     chat: list[dict[str, Any]] = field(default_factory=list)
@@ -840,12 +845,14 @@ class RoomAuthority:
                  queue_ttl: float = DEFAULT_QUEUE_TTL,
                  member_ttl: float = DEFAULT_MEMBER_TTL,
                  peer_ttl: float = DEFAULT_PEER_TTL,
+                 room_ttl: float = DEFAULT_ROOM_TTL,
                  nearby_grace: float = 0.0):
         self.relay = relay
         self.clock = clock
         self.queue_ttl = queue_ttl
         self.member_ttl = member_ttl
         self.peer_ttl = peer_ttl
+        self.room_ttl = room_ttl
         # Seconds the oldest ticket waits for nearby peers before a room may be
         # filled with distant ones.  0 forms as soon as capacity is reached.
         self.nearby_grace = max(0.0, float(nearby_grace))
@@ -1094,13 +1101,40 @@ class RoomAuthority:
                 return group
         raise GnError("group_exhausted", "all 256 LAN groups are in use")
 
+    def _close_room(self, room: Room, now: float) -> None:
+        """Retire a room: no lookups match it and its relay table goes too."""
+        if room.state == "closed":
+            return
+        room.state = "closed"
+        room.closed_at = now
+        if self.relay is not None:
+            self.relay.close_room(room.room_id)
+        self._event("room-closed", room_id="%08x" % room.room_id)
+
     # -- room operations -------------------------------------------------
 
     def room_for_peer(self, peer_id: str) -> Optional[Room]:
+        """The live room of ``peer_id``; a closed room never matches.
+
+        One peer identity can appear in several rooms across sessions: the
+        peer seed is stable, while a finished/closed room stays in the table
+        until its TTL.  Prefer a room where the peer is still connected, then
+        the newest one, so a reused identity resolves the running session
+        instead of a dead membership.
+        """
+        best: Optional[Room] = None
+        best_rank: tuple[int, float, int] = (-1, 0.0, 0)
         for room in self._rooms.values():
-            if any(member.peer_id == peer_id for member in room.members.values()):
-                return room
-        return None
+            if room.state == "closed":
+                continue
+            member = room.members.get(self._slot_of(room, peer_id))
+            if member is None:
+                continue
+            rank = (0 if member.disconnected else 1,
+                    room.created_at, room.room_id)
+            if best is None or rank > best_rank:
+                best, best_rank = room, rank
+        return best
 
     def get_room(self, room_id: int | str) -> Optional[Room]:
         if isinstance(room_id, str):
@@ -1512,9 +1546,7 @@ class RoomAuthority:
                         room_id="%08x" % room.room_id, round=room.round,
                         peer_id=peer_id, reason=reason)
             connected = [m for m in room.members.values() if not m.disconnected]
-            if room.state in ("forming", "finished") and not connected:
-                room.state = "closed"
-            elif room.state == "started":
+            if room.state == "started":
                 if not connected:
                     self._commit_round(room, now, "abandoned")
                 elif len(connected) < 2:
@@ -1525,6 +1557,8 @@ class RoomAuthority:
                     # The dropped member was the last one the round waited
                     # for; the survivors' result set is now complete.
                     self._commit_round(room, now, "finished")
+            if not connected and room.state in ("forming", "finished"):
+                self._close_room(room, now)
             return {"ok": True, "room": room.snapshot(),
                     "commit": room.commit}
 
@@ -1651,6 +1685,14 @@ class RoomAuthority:
                             ticket=ticket.ticket_id)
         for room in list(self._rooms.values()):
             if room.state == "closed":
+                if self.room_ttl <= 0 or now - room.closed_at >= self.room_ttl:
+                    del self._rooms[room.room_id]
+                    for ticket in self._tickets.values():
+                        if (ticket.room_id == room.room_id
+                                and ticket.state == "matched"):
+                            ticket.state = "expired"
+                    self._event("room-purged",
+                                room_id="%08x" % room.room_id)
                 continue
             changed = False
             for member in list(room.members.values()):
@@ -1676,7 +1718,7 @@ class RoomAuthority:
                 connected = [m for m in room.members.values()
                              if not m.disconnected]
             if not connected and room.state in ("forming", "finished"):
-                room.state = "closed"
+                self._close_room(room, now)
         for peer_id, identity in list(self._peers.items()):
             if now - identity.last_seen > self.peer_ttl:
                 del self._peers[peer_id]

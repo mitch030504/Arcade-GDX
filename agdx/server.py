@@ -514,6 +514,27 @@ def start(port=9201):
     return srv
 
 
+def seat_port(ini_path=""):
+    """[Banapass] port a seat must serve inside its network namespace.
+
+    Returns 0 when the seat has no enabled Banapass server.  The loader dials
+    ServerHost/ServerPort from this same INI; when the guest runs in its own
+    netns the launcher's host-loopback server is unreachable, so the seat
+    helper starts this one inside the namespace instead.
+    """
+    c = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        c.read(ini_path or INI, encoding="utf-8")
+        if not c.has_section("Banapass"):
+            return 0
+        if not c.getint("Banapass", "Enabled", fallback=1):
+            return 0
+        port = c.getint("Banapass", "ServerPort", fallback=9201)
+    except (configparser.Error, ValueError, OSError):
+        return 0
+    return port if 1 <= port <= 65535 else 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="agdx server")
     ap.add_argument("--port", type=int, default=9201)

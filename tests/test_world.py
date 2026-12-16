@@ -24,6 +24,7 @@ from agdx import world  # noqa: E402
 from agdx.world_gn import (  # noqa: E402
     GnClient,
     GnError,
+    GnRelay,
     RoomAuthority,
     TunnelCodec,
     peer_identity,
@@ -731,6 +732,106 @@ class DisconnectLifecycleTests(unittest.TestCase):
                          [1, 2, 3])
 
 
+class RoomReuseTests(unittest.TestCase):
+    """A peer identity reused across sessions resolves its live room.
+
+    A room that finished/closed stays in the authority table for late
+    queries, and a player's peer identity is derived from a stable seed, so
+    the next session of the same player finds the old room first unless the
+    lookup skips closed rooms and prefers the live membership.
+    """
+
+    def _auth(self, now):
+        return RoomAuthority(clock=lambda: now[0], member_ttl=30.0)
+
+    def _pair(self):
+        return [peer_identity("reuse-a"), peer_identity("reuse-b")]
+
+    def _form(self, auth, peers):
+        """Queue both peers; return the new room id (hex) or None."""
+        room_id = None
+        for peer_id, secret in peers:
+            reply = auth.queue(peer_id, secret, capacity=2)
+            if reply.get("room"):
+                room_id = reply["room"]["room_id"]
+        return room_id
+
+    def test_reused_peer_identity_resolves_live_room_not_closed_one(self):
+        now = [1000.0]
+        auth = self._auth(now)
+        peers = self._pair()
+        for peer_id, secret in peers:
+            auth.register_peer(peer_id, secret)
+        first = self._form(auth, peers)
+        self.assertIsNotNone(first)
+        for peer_id, secret in peers:
+            auth.disconnect(peer_id, secret, first)
+        self.assertEqual(auth.get_room(first).state, "closed")
+        second = self._form(auth, peers)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(second, first)
+        # The lookup and join's heartbeat (no room id) see the live room.
+        self.assertEqual(auth.room_for_peer(peers[0][0]).room_id,
+                         int(second, 16))
+        reply = auth.heartbeat(peers[0][0], peers[0][1])
+        self.assertEqual(reply["room"]["room_id"], second)
+
+    def test_leave_uses_live_room_after_identity_reuse(self):
+        now = [1000.0]
+        auth = self._auth(now)
+        peers = self._pair()
+        for peer_id, secret in peers:
+            auth.register_peer(peer_id, secret)
+        first = self._form(auth, peers)
+        for peer_id, secret in peers:
+            auth.disconnect(peer_id, secret, first)
+        second = self._form(auth, peers)
+        auth.leave(peers[0][0], peers[0][1])
+        room = auth.get_room(second)
+        member = next(m for m in room.members.values()
+                      if m.peer_id == peers[0][0])
+        self.assertTrue(member.disconnected)
+        # The closed room was not the one that received the leave.
+        self.assertEqual(auth.get_room(first).state, "closed")
+
+    def test_disconnect_rejoin_in_one_room_still_resolves(self):
+        now = [1000.0]
+        auth = self._auth(now)
+        peers = self._pair()
+        for peer_id, secret in peers:
+            auth.register_peer(peer_id, secret)
+        room_id = self._form(auth, peers)
+        auth.disconnect(peers[0][0], peers[0][1], room_id)
+        self.assertEqual(auth.room_for_peer(peers[0][0]).room_id,
+                         int(room_id, 16))
+        auth.rejoin(peers[0][0], peers[0][1], room_id, slot=0)
+        reply = auth.heartbeat(peers[0][0], peers[0][1])
+        self.assertEqual(reply["room"]["room_id"], room_id)
+
+    def test_closed_rooms_are_purged_after_ttl_and_relay_released(self):
+        now = [1000.0]
+        relay = GnRelay(bind="127.0.0.1", port=0, clock=lambda: now[0])
+        relay.start()
+        auth = RoomAuthority(relay=relay, clock=lambda: now[0],
+                             member_ttl=30.0, room_ttl=60.0)
+        peers = self._pair()
+        try:
+            for peer_id, secret in peers:
+                auth.register_peer(peer_id, secret)
+            room_id = self._form(auth, peers)
+            for peer_id, secret in peers:
+                auth.disconnect(peer_id, secret, room_id)
+            self.assertEqual(auth.get_room(room_id).state, "closed")
+            # The room's relay table goes with it; nothing can join a dead room.
+            self.assertIsNone(relay.room_snapshot(int(room_id, 16)))
+            now[0] += 61.0
+            auth._expire(now[0])
+            self.assertIsNone(auth.get_room(room_id))
+            self.assertEqual(auth.snapshot()["rooms"], [])
+        finally:
+            relay.stop()
+
+
 class OnlineSessionDisconnectTests(unittest.TestCase):
     def test_session_disconnect_suppresses_auto_rejoin_until_rejoin(self):
         base = world.WorldConfig(
@@ -1011,7 +1112,87 @@ def _netns_available():
     return bool(chk.get("netns_ok")) and bool(chk.get("dev_net_tun"))
 
 
+def _free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+    finally:
+        s.close()
+
+
 class NetnsMeshTests(unittest.TestCase):
+    @unittest.skipUnless(_netns_available(),
+                         "rootless unshare -Urn + /dev/net/tun unavailable")
+    def test_seat_banapass_server_is_reachable_on_guest_loopback(self):
+        """The card server must run inside the seat netns, not the host's.
+
+        The launcher-side server binds the host's 127.0.0.1; the guest lives
+        in its own network namespace, whose loopback is a different one, so
+        the hook's WinHTTP calls fail with error 12029 unless the seat serves
+        the same [Banapass] port inside its own namespace.
+        """
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        with tempfile.TemporaryDirectory() as d:
+            sessions = []
+            ports = []
+            try:
+                for i in range(2):
+                    root = os.path.join(d, f"seat{i}")
+                    game, saves_f, saves_g, ini = _session_tree(root)
+                    port = _free_port()
+                    ports.append(port)
+                    with open(ini, "a", encoding="utf-8") as fh:
+                        fh.write(f"[Banapass]\nEnabled = 1\n"
+                                 f"ServerPort = {port}\n")
+                    cfg = world.WorldConfig(
+                        enabled=True, service="0", host="127.0.0.1",
+                        control_port=ep["control_port"],
+                        relay_port=ep["relay_port"], peer_seed=f"card-{i}",
+                        capacity=2, display_name=f"C{i}", queue_timeout=5,
+                        heartbeat_seconds=0.2, netns=True)
+                    sessions.append((world.OnlineSession(
+                        cfg, game_dir=game, saves_f=saves_f, saves_g=saves_g,
+                        ini_path=ini), root, game))
+
+                def enter(i):
+                    sessions[i][0].enter()
+
+                threads = [threading.Thread(target=enter, args=(i,))
+                           for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join(timeout=8)
+
+                procs = []
+                seat_env = paths_env()
+                seat_env["ARCADEGDX_DATA"] = d
+                for i, (session, root, game) in enumerate(sessions):
+                    out = os.path.join(root, "card.json")
+                    script = (
+                        "import sys,urllib.request;"
+                        f"r=urllib.request.urlopen("
+                        f"'http://127.0.0.1:{ports[i]}/server/getStatus',"
+                        "timeout=5);"
+                        "open(sys.argv[1],'w').write(r.read().decode())")
+                    procs.append((session.spawn(
+                        [sys.executable, "-c", script, out],
+                        seat_env, game), out))
+                for proc, out in procs:
+                    self.assertEqual(proc.wait(timeout=15), 0)
+                    with open(out, encoding="utf-8") as fh:
+                        reply = json.load(fh)
+                    self.assertEqual(reply[0], 0)
+            finally:
+                for session, *_ in sessions:
+                    session.close()
+                svc.stop()
+
     @unittest.skipUnless(_netns_available(),
                          "rootless unshare -Urn + /dev/net/tun unavailable")
     def test_online_session_spawn_uses_netns_helper_and_seat_env(self):
