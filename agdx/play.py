@@ -7,6 +7,10 @@ import subprocess
 import sys
 
 from . import paths, plat, prepare, resolution
+from .chatvoice import (ChatVoiceConfig, ChatVoiceError, ChatVoiceHub,
+                        DirectVoiceTransport, allocate_udp_socket)
+from .chatvoice import read_config as read_chatvoice_config
+from .world_gn import GnClient
 
 
 def option(key, default):
@@ -132,6 +136,147 @@ def clear_boot_limit():
         print(f"cleared {n} stale boot_limit file(s)", flush=True)
 
 
+class _PlayChatVoiceTransport:
+    """Play-process side of the chat/voice hub (see agdx/chatvoice.py).
+
+    Chat uses its own GnClient socket (the SeatAgent client is driven by the
+    heartbeat thread and request/response on one socket is not concurrent).
+    Voice out goes through the seat relay bridge (relay transport: the
+    bridge owns the seat's one relay membership) or the direct MKXV socket.
+    """
+
+    def __init__(self, online, config: ChatVoiceConfig):
+        self.online = online
+        self.config = config
+        agent = online.agent
+        self.client = GnClient(agent.config.host, agent.config.control_port,
+                               timeout=1.5, attempts=3)
+        self.direct: DirectVoiceTransport | None = None
+        self.on_direct_voice = None
+        self._relay_warned = False
+
+    def chat_send(self, text: str, client_message_id: str) -> dict:
+        agent = self.online.agent
+        return self.client.request(
+            "chat", peer_id=agent.peer_id, secret=agent.secret,
+            room_id=agent.room_id, text=text,
+            client_message_id=client_message_id)
+
+    def chat_history(self, after: int, limit: int) -> dict:
+        agent = self.online.agent
+        return self.client.request(
+            "chat-history", peer_id=agent.peer_id, secret=agent.secret,
+            room_id=agent.room_id, after=int(after), limit=int(limit))
+
+    def start_direct(self, port: int) -> int:
+        self.direct = DirectVoiceTransport(
+            "0.0.0.0", int(port),
+            on_datagram=lambda slot, data, _addr: (
+                self.on_direct_voice(slot, data)
+                if self.on_direct_voice is not None else None))
+        return self.direct.start()
+
+    def send_voice(self, mkxv: bytes) -> bool:
+        if self.config.voice_transport == "direct":
+            if self.direct is None:
+                return False
+            peers = {}
+            for row in self.online.agent.participants():
+                slot = int(row.get("slot", -1))
+                port = int(row.get("voice_port", 0) or 0)
+                if slot == self.online.agent.slot or port <= 0:
+                    continue
+                peers[slot] = (self.config.voice_direct_host, port)
+            self.direct.set_peers(peers)
+            return self.direct.send(mkxv) > 0
+        bridge = self.online.bridge
+        if bridge is None:
+            if not self._relay_warned:
+                self._relay_warned = True
+                print("[online] relay voice needs the seat relay bridge "
+                      "(WorldNetns = 1); voice frames are dropped until "
+                      "the guest spawn creates it", flush=True)
+            return False
+        return bridge.send_voice(mkxv)
+
+    def close(self) -> None:
+        try:
+            self.client.close()
+        except Exception:
+            pass
+        if self.direct is not None:
+            self.direct.stop()
+            self.direct = None
+
+
+def _start_chatvoice(online, config: ChatVoiceConfig):
+    """Start hub + overlay helper for a joined room.
+
+    Returns ``(hub, helper_process, transport)``; on any failure it logs and
+    returns ``(None, None, None)`` so the game launch continues without
+    chat/voice (auxiliary host features must never block play)."""
+    if os.name != "nt" and not os.environ.get("DISPLAY") \
+            and not os.environ.get("WAYLAND_DISPLAY"):
+        print("[online] chat/voice overlay skipped: no DISPLAY/WAYLAND_DISPLAY",
+              flush=True)
+        return None, None, None
+    transport = None
+    hub = None
+    try:
+        transport = _PlayChatVoiceTransport(online, config)
+        if config.voice_on and config.voice_transport == "direct":
+            transport.start_direct(int(online.agent.voice_port))
+        hub = ChatVoiceHub(transport, config, own_slot=int(online.agent.slot))
+        if transport.direct is not None:
+            transport.on_direct_voice = hub.on_voice
+        online.voice_callback = hub.on_voice
+        _host, port = hub.start()
+        cmd = paths.self_cmd(
+            "chatvoice", f"--config={paths.INI}",
+            f"--ipc-port={port}",
+            f"--name={online.agent.config.display_name or 'PLAYER'}",
+            f"--slot={int(online.agent.slot)}",
+            f"--peer-id={online.agent.peer_id}")
+        env = paths.child_env({"ARCADEGDX_CHATVOICE_TOKEN": hub.token})
+        helper = subprocess.Popen(cmd, env=env)
+        print(f"[online] chat/voice overlay started (hub port {port})",
+              flush=True)
+        return hub, helper, transport
+    except Exception as exc:  # noqa: BLE001 - auxiliary feature, never block play
+        print(f"[online] chat/voice overlay unavailable ({exc}); "
+              "the game continues without it", flush=True)
+        if hub is not None:
+            hub.stop()
+        if transport is not None:
+            transport.close()
+        try:
+            online.voice_callback = None
+        except Exception:
+            pass
+        return None, None, None
+
+
+def _stop_chatvoice(hub, helper, transport, online) -> None:
+    if helper is not None:
+        try:
+            if helper.poll() is None:
+                helper.terminate()
+                try:
+                    helper.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    helper.kill()
+        except Exception:
+            pass
+    if hub is not None:
+        hub.stop()
+    if transport is not None:
+        transport.close()
+    try:
+        online.voice_callback = None
+    except Exception:
+        pass
+
+
 def play(lang=None, extra=()):
     if not prepare.is_built():
         src = prepare.setting("source")
@@ -176,14 +321,42 @@ def play(lang=None, extra=()):
 
     from . import server, camera, world
     online = None
+    cv_cfg = None
+    held_voice_sock = None
     try:
         wcfg = world.read_config()
         if wcfg.enabled:
+            cv_cfg = read_chatvoice_config()
+            if cv_cfg.voice_on and cv_cfg.voice_transport == "direct":
+                # Hold the UDP port while queueing advertises it in the
+                # participant table; the hub's direct transport binds the
+                # same port right after enter() (see _start_chatvoice).
+                try:
+                    held_voice_sock, wcfg.voice_port = allocate_udp_socket(
+                        "0.0.0.0", cv_cfg.voice_port)
+                except OSError as e:
+                    raise ChatVoiceError(
+                        f"[Voice] cannot bind voice port "
+                        f"{cv_cfg.voice_port}: {e}") from e
             online = world.OnlineSession(wcfg)
             online.enter()                       # waits for the 2/4-player room
     except world.WorldError as e:
+        if held_voice_sock is not None:
+            held_voice_sock.close()
         message(str(e))
         return 1
+    except ChatVoiceError as e:
+        if held_voice_sock is not None:
+            held_voice_sock.close()
+        message(str(e))
+        return 1
+    if held_voice_sock is not None:
+        held_voice_sock.close()
+        held_voice_sock = None
+    cv_hub = cv_helper = cv_transport = None
+    if online is not None and cv_cfg is not None \
+            and (cv_cfg.chat_enabled or cv_cfg.voice_on):
+        cv_hub, cv_helper, cv_transport = _start_chatvoice(online, cv_cfg)
     srv = None
     cam = None
     made = []
@@ -225,6 +398,8 @@ def play(lang=None, extra=()):
         message(str(e))
         return 1
     finally:
+        if online is not None and cv_hub is not None:
+            _stop_chatvoice(cv_hub, cv_helper, cv_transport, online)
         if online is not None:
             online.close()
         if cam:

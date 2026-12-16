@@ -1154,6 +1154,46 @@ class MainWindow(QMainWindow):
             oo.addWidget(cb); self.opts[key] = cb
         side.addWidget(og)
 
+        cg = QGroupBox(tx("Chat e voz online")); cl = QGridLayout(cg)
+        self.cv_chat = QCheckBox(tx("Chat de texto na sala (janela separada, tecla T)"))
+        self.cv_chat.setToolTip(tx("Precisa de Partidas online ligadas. A janela do chat precisa de foco de teclado: T escreve, Enter envia, Esc cancela, F5-F8 frases rápidas. O jogo em si não tem protocolo de chat."))
+        self.cv_chat.setChecked(self.cfg.getint("Chat", "Enabled", fallback=1) == 1)
+        self.cv_chat.toggled.connect(self.on_opt)
+        cl.addWidget(self.cv_chat, 0, 0, 1, 3)
+        self.cv_voice_mode = QComboBox()
+        for val, text in (("off", "Desligado"), ("listen", "Só ouvir"), ("ptt", "Apertar para falar (V)"), ("open", "Microfone aberto")):
+            self.cv_voice_mode.addItem(tx(text), val)
+        cur_vm = self.cfg.get("Voice", "Mode", fallback="off").strip().lower()
+        cur_vm = {"push-to-talk": "ptt", "open-mic": "open"}.get(cur_vm, cur_vm)
+        self.cv_voice_mode.setCurrentIndex(max(0, self.cv_voice_mode.findData(cur_vm)))
+        self.cv_voice_mode.setToolTip(tx("Nada é gravado: o microfone só abre enquanto transmite. F3 alterna o modo, F4 silencia."))
+        self.cv_voice_mode.currentIndexChanged.connect(self.on_opt)
+        cl.addWidget(QLabel(tx("Modo de voz")), 1, 0); cl.addWidget(self.cv_voice_mode, 1, 1)
+        self.cv_voice_transport = QComboBox()
+        for val, text in (("relay", "Via retransmissor da sala"), ("direct", "UDP direto (mesmo PC/rede local)")):
+            self.cv_voice_transport.addItem(tx(text), val)
+        cur_vt = self.cfg.get("Voice", "Transport", fallback="relay").strip().lower()
+        self.cv_voice_transport.setCurrentIndex(max(0, self.cv_voice_transport.findData(cur_vt)))
+        self.cv_voice_transport.currentIndexChanged.connect(self.on_opt)
+        cl.addWidget(QLabel(tx("Transporte de voz")), 2, 0); cl.addWidget(self.cv_voice_transport, 2, 1)
+        self.cv_voice_port = QSpinBox(); self.cv_voice_port.setRange(0, 65535)
+        self.cv_voice_port.setValue(max(0, min(65535, self.cfg.getint("Voice", "Port", fallback=0))))
+        self.cv_voice_port.setToolTip(tx("Porta UDP anunciada para voz direta (0 = automática). Não usada no transporte via retransmissor."))
+        self.cv_voice_port.valueChanged.connect(self.on_opt)
+        cl.addWidget(QLabel(tx("Porta de voz (0 = auto)")), 3, 0); cl.addWidget(self.cv_voice_port, 3, 1)
+        self.cv_keys = {}
+        for row, (label, section, key, default) in enumerate((
+                (tx("Tecla do chat (abrir)"), "Chat", "OpenKey", "T"),
+                (tx("Tecla de falar (PTT)"), "Voice", "PttKey", "V"),
+                (tx("Tecla de alternar modo de voz"), "Voice", "CycleKey", "F3"),
+                (tx("Tecla de silenciar"), "Voice", "MuteKey", "F4")), start=4):
+            edit = QLineEdit(self.cfg.get(section, key, fallback=default).strip() or default)
+            edit.setMaximumWidth(90)
+            edit.editingFinished.connect(self.on_opt)
+            self.cv_keys[key] = (section, edit)
+            cl.addWidget(QLabel(label), row, 0); cl.addWidget(edit, row, 1)
+        side.addWidget(cg)
+
         vg = QGroupBox(tx("Vídeo")); vl = QGridLayout(vg)
         self.v_limit = QCheckBox(tx("Limitar a 60 quadros por segundo (velocidade certa)"))
         self.v_limit.setToolTip(tx("O jogo anda um passo por quadro, como no gabinete (60 Hz). Sem o limite, num monitor "
@@ -1248,7 +1288,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network", "Clone"):
+        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network", "Clone", "Chat", "Voice"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):
@@ -1284,6 +1324,17 @@ class MainWindow(QMainWindow):
                 self.cfg.set("Camera", "QRInterval", str(self.cam_qr_interval.value()))
         if hasattr(self, "opts"):
             for k, cb in self.opts.items(): self.cfg.set("Options", k, "1" if cb.isChecked() else "0")
+        if hasattr(self, "cv_chat"):
+            if not self.cfg.has_section("Chat"): self.cfg.add_section("Chat")
+            if not self.cfg.has_section("Voice"): self.cfg.add_section("Voice")
+            self.cfg.set("Chat", "Enabled", "1" if self.cv_chat.isChecked() else "0")
+            self.cfg.set("Voice", "Mode", self.cv_voice_mode.currentData())
+            self.cfg.set("Voice", "Transport", self.cv_voice_transport.currentData())
+            self.cfg.set("Voice", "Port", str(self.cv_voice_port.value()))
+            for key, (section, edit) in self.cv_keys.items():
+                value = edit.text().strip().upper()
+                if value:                      # blank keeps the INI value/default
+                    self.cfg.set(section, key, value)
         if hasattr(self, "v_mode"):
             if not self.cfg.has_section("Video"): self.cfg.add_section("Video")
             self.cfg.set("Video", "FpsLimit", "60" if self.v_limit.isChecked() else "0")

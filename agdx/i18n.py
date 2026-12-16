@@ -53,6 +53,22 @@ EN = {
     "Cima": "Up", "Baixo": "Down", "Esquerda": "Left", "Direita": "Right",
     "Botão 1": "Button 1", "Botão 2": "Button 2", "Botão 3": "Button 3",
     "Botão Mario": "Mario button",
+    "Chat e voz online": "Online chat & voice",
+    "Chat de texto na sala (janela separada, tecla T)": "Room text chat (separate window, T key)",
+    "Precisa de Partidas online ligadas. A janela do chat precisa de foco de teclado: T escreve, Enter envia, Esc cancela, F5-F8 frases rápidas. O jogo em si não tem protocolo de chat.":
+        "Needs Online matches on. The chat window needs keyboard focus: T writes, Enter sends, Esc cancels, F5-F8 quick phrases. The game itself has no chat protocol.",
+    "Modo de voz": "Voice mode",
+    "Desligado": "Off", "Só ouvir": "Listen only",
+    "Apertar para falar (V)": "Push to talk (V)", "Microfone aberto": "Open mic",
+    "Nada é gravado: o microfone só abre enquanto transmite. F3 alterna o modo, F4 silencia.":
+        "Nothing is recorded: the mic only opens while transmitting. F3 cycles the mode, F4 mutes.",
+    "Transporte de voz": "Voice transport",
+    "Via retransmissor da sala": "Via room relay", "UDP direto (mesmo PC/rede local)": "Direct UDP (same PC/LAN)",
+    "Porta de voz (0 = auto)": "Voice port (0 = auto)",
+    "Porta UDP anunciada para voz direta (0 = automática). Não usada no transporte via retransmissor.":
+        "UDP port advertised for direct voice (0 = automatic). Not used by the relay transport.",
+    "Tecla do chat (abrir)": "Chat key (open)", "Tecla de falar (PTT)": "Talk key (PTT)",
+    "Tecla de alternar modo de voz": "Voice mode cycle key", "Tecla de silenciar": "Mute key",
     "Vídeo": "Video",
     "Limitar a 60 quadros por segundo (velocidade certa)": "Limit to 60 frames per second (right game speed)",
     "O jogo anda um passo por quadro, como no gabinete (60 Hz). Sem o limite, num monitor de 120/144 Hz ele corre rápido demais.":

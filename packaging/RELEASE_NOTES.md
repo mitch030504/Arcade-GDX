@@ -46,6 +46,17 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   whose TAP is bridged to the relay. Not Namco All.Net / not TeknoParrot; no interop. Needs Linux
   `unshare` user namespaces and `/dev/net/tun` (`python3 run.py online doctor`). Host/seat mesh
   tests pass; live 4-cabinet Wine validation is still pending.
+- **Text chat + voice in online rooms (E5/E6)**: with online matching on, Play
+  starts a small host overlay window beside the game. Chat (`[Chat]`, key `T`,
+  `Enter`/`Esc`, `F5`–`F8` quick phrases) uses the room authority's bounded log
+  (200 lines, card-profile names); voice (`[Voice]` mode `off`/`listen`/`ptt`/`open`,
+  `V` push-to-talk, `F3` cycle, `F4` mute) sends 20 ms Opus frames as `MKXV` UDP,
+  either inside the seat's relay tunnel or directly to peers' voice ports. The
+  guest has no chat/voice protocol and nothing is recorded; the overlay window
+  needs keyboard focus for its keys. Settings live in **Controls & Banapass →
+  Chat e voz online**; `run.py chatvoice --check|--loopback` verifies the setup
+  headlessly. Tests: `tests/test_chatvoice.py` (overlay model, voice gating,
+  real authority chat, relay + direct voice transports, hub/helper IPC).
 - **Tests**: `tests/test_world.py` covers options, seat file preparation, embedded service
   reuse/locking, 4-seat room + relay replication and a 4-netns TAP discovery/session mesh.
 - **Disconnect tolerance (E4)**: a cabinet that drops mid-race is marked disconnected and

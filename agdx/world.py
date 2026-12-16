@@ -73,6 +73,7 @@ from .world_gn import (
     TUNNEL_TYPE_ACK,
     TUNNEL_TYPE_DATA,
     TUNNEL_TYPE_PONG,
+    TUNNEL_TYPE_VOICE,
     TunnelCodec,
     peer_identity,
 )
@@ -112,6 +113,12 @@ class WorldConfig:
     heartbeat_seconds: float = 2.0
     netns: bool = True
     tap_name: str = "eth0"
+    # UDP voice port advertised to the room in queue/rejoin (participant
+    # table).  Not read from the INI here: play.py sets it from the
+    # [Voice] Port / direct-transport allocation in agdx/chatvoice.py
+    # before the seat queues.  0 = no direct voice listener advertised
+    # (relay voice transport does not need one).
+    voice_port: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -441,6 +448,10 @@ class SeatAgent:
         self.room_id = ""
         self.commit: Optional[dict[str, Any]] = None
         self.last_rejoin: dict[str, Any] = {}
+        # Advertised in queue/rejoin so peers can reach this seat's direct
+        # voice listener (see agdx/chatvoice.py).  Mutable on purpose: the
+        # launcher may allocate an ephemeral port just before queueing.
+        self.voice_port = int(getattr(config, "voice_port", 0) or 0)
 
     def register(self) -> dict[str, Any]:
         seed = self.config.peer_seed or default_peer_seed()
@@ -459,7 +470,7 @@ class SeatAgent:
             course=self.config.course, capacity=self.config.capacity,
             region=self.config.region, cabinet_serial="",
             display_name=self.config.display_name or _default_display_name(),
-            nearby=self.config.nearby, voice_port=0)
+            nearby=self.config.nearby, voice_port=self.voice_port)
         if reply.get("room") and reply.get("you"):
             self.room = reply["room"]
             self.you = reply["you"]
@@ -504,7 +515,7 @@ class SeatAgent:
         """
         reply = self.client.request(
             "rejoin", peer_id=self.peer_id, secret=self.secret,
-            room_id=self.room_id, slot=self.slot, voice_port=0)
+            room_id=self.room_id, slot=self.slot, voice_port=self.voice_port)
         self.last_rejoin = reply
         self._apply_reply(reply)
         return reply
@@ -609,6 +620,39 @@ class SeatAgent:
             raise
         self._apply_reply(reply)
         return reply
+
+    # -- room-plane text chat (host only; the guest has no chat protocol) --
+
+    def _require_room(self) -> None:
+        if not self.peer_id or not self.room_id:
+            raise WorldError("chat requires a joined room")
+
+    def chat_send(self, text: str, client_message_id: str = "") -> dict[str, Any]:
+        """Append one line to the room's bounded chat log (``op=chat``).
+
+        ``client_message_id`` makes a retry idempotent: the same id with the
+        same text returns the existing message, with different text the
+        authority answers ``message_conflict``.  Callers that retry should
+        reuse the id; the overlay helper mints one per composed line."""
+        self._require_room()
+        return self.client.request(
+            "chat", peer_id=self.peer_id, secret=self.secret,
+            room_id=self.room_id, text=str(text),
+            client_message_id=str(client_message_id or ""))
+
+    def chat_history(self, after: int = 0, limit: int = 50) -> dict[str, Any]:
+        """Page the room chat log after ``seq`` (``op=chat-history``)."""
+        self._require_room()
+        return self.client.request(
+            "chat-history", peer_id=self.peer_id, secret=self.secret,
+            room_id=self.room_id, after=int(after), limit=int(limit))
+
+    def participants(self) -> list[dict[str, Any]]:
+        """Connected participants from the last heartbeat/queue view
+        (slot, display_name, voice_port, ...)."""
+        rows = (self.you or {}).get("participants") or \
+            (self.room or {}).get("members") or []
+        return [dict(row) for row in rows if not row.get("disconnected")]
 
     def leave(self) -> None:
         if not self.peer_id:
@@ -1052,7 +1096,12 @@ class RelayBridge:
 
     def __init__(self, relay_host: str, relay_port: int, room_id: int,
                  key: bytes, tap_fd: int, tap_name: str = "",
-                 clock=time.monotonic):
+                 clock=time.monotonic, voice_callback=None):
+        # voice_callback(slot, mkxv_bytes): invoked (bridge thread) for each
+        # VOICE tunnel datagram from a peer.  One relay membership per seat
+        # (this bridge) carries both guest frames and host voice, so voice
+        # needs no second hello and works over WAN/NAT like guest traffic.
+        self.voice_callback = voice_callback
         self.relay_addr = (relay_host, int(relay_port))
         self.room_id = int(room_id)
         self.key = bytes(key)
@@ -1076,6 +1125,10 @@ class RelayBridge:
         self.session_in: dict[int, int] = {}
         self.session_out: dict[int, int] = {}
         self.peer_slots: set[int] = set()
+        self.voices_in = 0
+        self.voices_out = 0
+        self._voice_seq = 0
+        self._voice_lock = threading.Lock()
         self.rtt_samples: list[float] = []
         self.last_error = ""
         self.closed = False
@@ -1141,6 +1194,28 @@ class RelayBridge:
             self.rtt_samples.append(round(rtt, 3))
             return rtt
         return None
+
+    def send_voice(self, mkxv: bytes) -> bool:
+        """Send one host voice datagram (complete ``MKXV`` bytes, see
+        ``agdx/voice.py``) to the room's other relay members.  The relay
+        stamps the sender slot from this bridge's route; the payload is
+        opaque to it.  Returns False when the bridge is closed or the send
+        fails.  Sent datagrams are counted in the snapshot."""
+        if self.closed or not mkxv or self._sock is None:
+            return False
+        with self._voice_lock:
+            self._voice_seq = (self._voice_seq + 1) & 0xFFFFFFFF
+            seq = self._voice_seq
+        slot = self.slot if 0 <= self.slot <= 0xFF else 0
+        try:
+            self._sock.sendto(
+                TunnelCodec.voice(self.room_id, seq, slot, bytes(mkxv)),
+                self.relay_addr)
+        except OSError as exc:
+            self.last_error = str(exc)
+            return False
+        self.voices_out += 1
+        return True
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self.run, name="agdx-world-bridge",
@@ -1220,6 +1295,17 @@ class RelayBridge:
                 continue
             if ttype == TUNNEL_TYPE_PONG:
                 continue
+            if ttype == TUNNEL_TYPE_VOICE:
+                # payload = sender slot byte + one MKXV datagram (opaque).
+                if len(payload) >= 2:
+                    self.voices_in += 1
+                    callback = self.voice_callback
+                    if callback is not None:
+                        try:
+                            callback(payload[0], bytes(payload[1:]))
+                        except Exception as exc:  # noqa: BLE001 - bridge must not die
+                            self.last_error = f"voice callback: {exc}"
+                continue
             if ttype != TUNNEL_TYPE_DATA or not payload:
                 continue
             self.frames_out += 1
@@ -1279,6 +1365,8 @@ class RelayBridge:
             "session_out": {f"0x{t:02x}": n for t, n in sorted(self.session_out.items())},
             "peer_slots": sorted(self.peer_slots),
             "paused": self._paused.is_set(),
+            "voices_in": self.voices_in,
+            "voices_out": self.voices_out,
             "rtt_ms": {
                 "samples": len(samples),
                 "min": min(samples) if samples else None,
@@ -1537,6 +1625,10 @@ class OnlineSession:
         self.info: dict[str, Any] = {}
         self.prepare_info: dict[str, Any] = {}
         self.last_error = ""
+        # Optional host-voice sink (slot, mkxv_bytes), set by play.py to the
+        # chat/voice hub before spawn(); relay voice arrives through the
+        # bridge created in spawn().
+        self.voice_callback = None
         self._paths = {"game_dir": game_dir, "saves_f": saves_f,
                        "saves_g": saves_g, "ini_path": ini_path}
         # Set by disconnect(): the heartbeat thread must not auto-rejoin a
@@ -1634,8 +1726,11 @@ class OnlineSession:
         bridge: Optional[RelayBridge] = None
         try:
             host, port, room_id, key = self._relay_target()
-            bridge = RelayBridge(host, port, room_id, key, tap_fd,
-                                 seat.tap_name)
+            bridge = RelayBridge(
+                host, port, room_id, key, tap_fd, seat.tap_name,
+                voice_callback=lambda slot, data: (
+                    self.voice_callback(slot, data)
+                    if self.voice_callback is not None else None))
             self.bridge = bridge
             bridge.hello()
             bridge.ping(timeout=1.0)

@@ -421,6 +421,76 @@ control socket (host-tested, with a rootless netns relay mesh). The Wine
 lane has no guest-finish signal yet, so Play does not submit results
 automatically, and a live multi-cabinet Wine/WAN race — including a real
 cable-pull — still needs operator validation.
+### Text chat and voice in online rooms
+
+Online rooms also get host-side text chat and voice. The game itself has no
+chat or voice protocol, so both live in the launcher next to the game (never
+in the guest binary, never a TeknoParrot account): chat rides the room
+authority's bounded log, voice rides the room relay or direct UDP. Nothing
+is recorded to disk — the microphone is only opened while transmitting.
+
+Turn them on in **Controls & Banapass** (Chat e voz online) or in
+`mkdxhook.ini` (both need `OnlineMatching = 1`):
+
+```ini
+[Chat]
+Enabled = 1
+OpenKey = T
+QuickPhrase1 = Good luck!
+QuickPhrase2 = Nice!
+QuickPhrase3 = Watch out!
+QuickPhrase4 = Thanks!
+
+[Voice]
+Mode = off            ; off | listen | ptt | open
+Transport = relay     ; relay | direct
+Port = 0              ; direct only; 0 = automatic
+DirectHost = 127.0.0.1
+PttKey = V
+CycleKey = F3
+MuteKey = F4
+```
+
+The overlay is a small always-on-top window started by Play when a room is
+joined. **It needs keyboard focus** for its keys while you play (click it or
+Alt+Tab to it; there is no global hotkey grab). If it cannot start (no
+display, Qt audio missing), the game still launches — a line in the log says
+chat/voice is unavailable.
+
+| Key | Chat | Voice |
+|---|---|---|
+| `T` (configurable) | open the composer; type it again to write a literal `t` | |
+| `Enter` | send (empty composer just closes) | |
+| `Esc` | cancel and close | |
+| `F5`–`F8` | send the quick phrases above | |
+| `↑` / `↓` | scroll history | |
+| `V` (hold, configurable) | | push-to-talk while held (`ptt` mode) |
+| `F3` (configurable) | | cycle `ptt → open → listen → off` |
+| `F4` (configurable) | | mute/unmute the microphone |
+
+Chat lines go to the room's bounded log (200 lines, 512 characters, sender
+name = your card name), so everyone in the room sees the same history; the
+overlay shows the last lines and auto-hides when idle. Voice is 20 ms Opus
+frames in `MKXV` datagrams: with `Transport = relay` they travel inside the
+seat's existing relay tunnel (works on one PC and over WAN/NAT); with
+`direct` they go by UDP to each peer's advertised voice port at
+`DirectHost` (default `127.0.0.1` — correct for same-PC seats; on a LAN set
+the peer's host here, and the port must be reachable). Relay voice needs the
+seat bridge (`WorldNetns = 1`); without it, relay voice frames are dropped
+with a log line and direct voice still works. Voice needs a system Opus
+library (`libopus`); without one, voice reports unavailable and chat keeps
+working. Check your setup headlessly any time:
+
+```sh
+python3 run.py chatvoice --check      # config + codec status, as JSON
+python3 run.py chatvoice --loopback   # synthetic-tone voice loopback (no mic)
+```
+
+Known boundaries: no global hotkeys (the overlay window must be focused);
+no peer-host field in the direct participant table (hence `DirectHost`);
+microphone/speaker devices are only proven by a real operator session —
+the automated tests use a synthetic tone, never a microphone; Windows
+online is still experimental (the seat networking path is Linux-first).
 
 ## Where things go
 
