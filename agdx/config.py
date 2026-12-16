@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QRadioButton, QScrollArea, QSlider, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
                                QWidget, QButtonGroup, QSizePolicy)
 
-from . import analog, identity as idmod, paths, plat, resolution
+from . import analog, identity as idmod, paths, plat, profiles, resolution
 from . import clone as clone_plane
 from .i18n import tx
 
@@ -1015,7 +1015,8 @@ class CloneTab(QWidget):
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Mario Kart Arcade GP DX — " + tx("Controles, idioma e Banapass"))
+        self.setWindowTitle("Mario Kart Arcade GP DX — " + tx("Controles, idioma e Banapass")
+                            + (f" [{paths.PROFILE}]" if paths.PROFILE else ""))
         self.state = InputState()
         self.helper_ok = False
         self.dirty = False
@@ -1048,6 +1049,30 @@ class MainWindow(QMainWindow):
                 r.changed.connect(self.on_changed)
                 gl.addWidget(r); self.rows[key] = r
             il.addWidget(gb)
+        pg = QGroupBox(tx("Perfil do jogo")); pl = QVBoxLayout(pg)
+        row = QHBoxLayout()
+        self.profile_combo = QComboBox()
+        row.addWidget(self.profile_combo, 1)
+        b_open = QPushButton(tx("Abrir")); b_open.clicked.connect(self.apply_profile)
+        row.addWidget(b_open)
+        pl.addLayout(row)
+        row = QHBoxLayout()
+        self.profile_btns = {}
+        for key, label, fn in (("new", "Novo…", self.profile_new), ("rename", "Renomear…", self.profile_rename),
+                               ("duplicate", "Duplicar…", self.profile_duplicate),
+                               ("delete", "Excluir…", self.profile_delete)):
+            b = QPushButton(tx(label)); b.clicked.connect(fn); row.addWidget(b)
+            self.profile_btns[key] = b
+        pl.addLayout(row)
+        self.profile_prefix = QCheckBox(tx("Prefixo Wine próprio deste perfil"))
+        self.profile_prefix.toggled.connect(self.profile_prefix_changed)
+        pl.addWidget(self.profile_prefix)
+        self.profile_note = QLabel(); self.profile_note.setWordWrap(True)
+        self.profile_note.setStyleSheet("color:#aaa")
+        pl.addWidget(self.profile_note)
+        self.profile_combo.currentIndexChanged.connect(self.refresh_profile_row)
+        self.reload_profiles()
+        il.addWidget(pg)
         il.addStretch(1)
         scroll.setWidget(inner)
         body.addWidget(scroll, 5)
@@ -1438,6 +1463,126 @@ class MainWindow(QMainWindow):
             self.v_res.setEditText(resolution.DEFAULT)
         self.save()
 
+    # -------------------------------------------------- perfis
+    def profile_selected(self):
+        return self.profile_combo.currentData() or ""
+
+    def reload_profiles(self, select=None):
+        keep = self.profile_selected() if select is None else profiles.normalize(select)
+        self.profile_combo.blockSignals(True)
+        self.profile_combo.clear()
+        self.profile_combo.addItem(tx("Padrão (pasta de dados)") + ("  ✓" if not paths.PROFILE else ""), "")
+        for name in profiles.names():
+            self.profile_combo.addItem(name + ("  ✓" if name == paths.PROFILE else ""), name)
+        self.profile_combo.setCurrentIndex(max(0, self.profile_combo.findData(keep)))
+        self.profile_combo.blockSignals(False)
+        self.refresh_profile_row()
+
+    def refresh_profile_row(self):
+        name = self.profile_selected()
+        kind = profiles.prefix_kind(name) if name else "shared"
+        self.profile_prefix.blockSignals(True)
+        self.profile_prefix.setChecked(kind == "own")
+        self.profile_prefix.blockSignals(False)
+        self.profile_prefix.setEnabled(bool(name))
+        for key in ("rename", "delete"):
+            self.profile_btns[key].setEnabled(bool(name))
+        s = profiles.summary(name)
+        self.profile_note.setText(
+            tx("Pasta: {path} · saves: {saves} · prefixo: {prefix}", path=s["path"], saves=s["saves"],
+               prefix=tx("próprio") if s["prefix"] == "own" else tx("compartilhado")))
+
+    def _restart_profile(self, name):
+        """Reopens this window on another profile: the INI is read when the program starts."""
+        cmd = paths.self_cmd("--config", "--profile", name or "default")
+        try:
+            subprocess.Popen(cmd, env=paths.child_env(), creationflags=plat.NO_WINDOW)
+        except OSError as e:
+            QMessageBox.warning(self, paths.APP, tx("Não foi possível abrir o perfil: {error}", error=e))
+            return False
+        self.close()
+        return True
+
+    def apply_profile(self):
+        self.save()
+        self._restart_profile(self.profile_selected())
+
+    def profile_new(self):
+        name, ok = QInputDialog.getText(
+            self, tx("Novo perfil"), tx("Nome do perfil (letras, números, ponto, hífen ou sublinhado):"))
+        if not ok or not name.strip():
+            return
+        try:
+            profiles.create(name, source=self.profile_selected())
+        except profiles.ProfileError as e:
+            QMessageBox.warning(self, tx("Perfis"), str(e))
+            return
+        self.reload_profiles(select=name)
+
+    def profile_rename(self):
+        name = self.profile_selected()
+        if not name:
+            return
+        new, ok = QInputDialog.getText(self, tx("Renomear perfil"), tx("Novo nome:"), text=name)
+        if not ok or not new.strip() or new == name:
+            return
+        try:
+            profiles.rename(name, new)
+        except profiles.ProfileError as e:
+            QMessageBox.warning(self, tx("Perfis"), str(e))
+            return
+        if name == paths.PROFILE:
+            self._restart_profile(profiles.normalize(new))
+        else:
+            self.reload_profiles(select=new)
+
+    def profile_duplicate(self):
+        src = self.profile_selected()
+        new, ok = QInputDialog.getText(self, tx("Duplicar perfil"), tx("Nome do novo perfil:"),
+                                       text=(src or "default") + "-copy")
+        if not ok or not new.strip():
+            return
+        try:
+            profiles.duplicate(src, new)
+        except profiles.ProfileError as e:
+            QMessageBox.warning(self, tx("Perfis"), str(e))
+            return
+        self.reload_profiles(select=new)
+
+    def profile_delete(self):
+        name = self.profile_selected()
+        if not name:
+            return
+        s = profiles.summary(name)
+        if QMessageBox.question(
+                self, tx("Excluir perfil"),
+                tx("Excluir o perfil '{name}'?\n\n{path}\nsaves: {saves} · prefixo: {prefix}\n\n"
+                   "Os saves e o prefixo próprio deste perfil serão apagados.",
+                   name=name, path=s["path"], saves=s["saves"],
+                   prefix=tx("próprio") if s["prefix"] == "own" else tx("compartilhado"))) != QMessageBox.Yes:
+            return
+        try:
+            profiles.remove(name, force=True)
+        except profiles.ProfileError as e:
+            QMessageBox.warning(self, tx("Perfis"), str(e))
+            return
+        if name == paths.PROFILE:
+            self._restart_profile("")
+        else:
+            self.reload_profiles(select="")
+
+    def profile_prefix_changed(self, on):
+        name = self.profile_selected()
+        if not name:
+            return
+        try:
+            profiles.set_prefix(name, on)
+        except profiles.ProfileError as e:
+            QMessageBox.warning(self, tx("Perfis"), str(e))
+            self.refresh_profile_row()
+            return
+        self.refresh_profile_row()
+
     # -------------------------------------------------- helper
     def start_helper(self):
         cmd, envd = plat.helper_cmd()
@@ -1538,6 +1683,8 @@ game_running = plat.game_running
 def main(argv=None):
     app = QApplication.instance() or QApplication(sys.argv)
     apply_theme(app)
+    if paths.PROFILE:
+        profiles.ensure(paths.PROFILE)          # seed a new profile's ini from the default one
     if not os.path.exists(INI):
         QMessageBox.critical(None, paths.APP, tx("O jogo ainda não foi preparado.\n"
                                                  "Abra o Arcade GDX, escolha a pasta do seu jogo e clique em Build."))

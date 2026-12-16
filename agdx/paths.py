@@ -8,6 +8,11 @@ Arcade GDX only writes in two places, like a portable emulator:
 DATA is, in order: --data on the command line, RECOMPLAUNCHER_DATA (set by RecompLauncher),
 ARCADEGDX_DATA, or "recompdata" inside the release folder (next to the .AppImage file for the
 AppImage; ~/.local/share/ArcadeGDX if the release folder is read-only).
+
+A named profile (--profile NAME, ARCADEGDX_PROFILE) moves only the loader settings
+(mkdxhook.ini), the game's F:/G: saves and (optionally) the Wine prefix into
+DATA/profiles/NAME; everything else above stays shared. The default profile is DATA itself,
+so without --profile every path is exactly what it was before profiles existed.
 """
 import os
 import sys
@@ -71,6 +76,67 @@ BACKUP = os.path.join(DATA, "english-backup")
 SAVES_F = os.path.join(DATA, "saves", "F")
 SAVES_G = os.path.join(DATA, "saves", "G")
 BUILD_MARK = os.path.join(GAME, ".arcadegdx-build")
+
+# ------------------------------------------------------------------ profiles
+# Everything above is shared by every profile except INI, PFX and the two SAVES
+# folders, which use_profile() points at the selected profile (agdx/profiles.py).
+PROFILE = ""            # "" = the default profile: DATA itself
+
+
+def profile_root(name=None):
+    """Folder owned by a profile; the default profile is the data folder itself."""
+    name = PROFILE if name is None else name
+    return os.path.join(DATA, "profiles", name) if name else DATA
+
+
+def use_profile(name):
+    """Selects a profile before the rest of the program is imported.
+
+    It moves the loader settings (mkdxhook.ini), the game's F:/G: saves and the
+    Wine prefix. A profile without a pfx folder of its own uses DATA/pfx, so a
+    new profile can reuse the prefix that is already set up; `profiles prefix
+    NAME --own` gives it a separate one.
+    """
+    global PROFILE, INI, PFX, SAVES_F, SAVES_G
+    name = (name or "").strip()
+    if name.lower() == "default":                # the CLI spelling of the data folder
+        name = ""
+    if name and (name in (".", "..") or name.startswith(".")
+                 or "/" in name or "\\" in name):
+        raise ValueError(f"invalid profile name: {name!r}")
+    if name:
+        os.environ["ARCADEGDX_PROFILE"] = name
+    else:
+        os.environ.pop("ARCADEGDX_PROFILE", None)
+    PROFILE = name
+    if not name:
+        INI = os.path.join(GAME, "mkdxhook.ini")
+        PFX = os.path.join(DATA, "pfx")
+        SAVES_F = os.path.join(DATA, "saves", "F")
+        SAVES_G = os.path.join(DATA, "saves", "G")
+        return
+    root = profile_root(name)
+    own_pfx = os.path.join(root, "pfx")
+    INI = os.path.join(root, "mkdxhook.ini")
+    PFX = own_pfx if os.path.isdir(own_pfx) else os.path.join(DATA, "pfx")
+    SAVES_F = os.path.join(root, "saves", "F")
+    SAVES_G = os.path.join(root, "saves", "G")
+
+
+def hook_ini():
+    """mkdxhook.ini as the loader must open it (MKDX_HOOK_INI), or None for the default profile.
+
+    The loader runs in the game's Windows/Wine process, so the path uses that
+    process's syntax: the native path on Windows, the Z: drive (Wine's mapping
+    of the filesystem root) on Linux.
+    """
+    if not PROFILE:
+        return None
+    p = os.path.abspath(INI)
+    return p if WINDOWS else "Z:" + p.replace("/", "\\")
+
+
+use_profile(os.environ.get("ARCADEGDX_PROFILE", ""))
 
 
 def _user_dir():

@@ -8,6 +8,7 @@
 #include <oleauto.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include "hook.h"
 #include "divlen.h"
@@ -498,8 +499,13 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r) {
         char path[MAX_PATH];
         snprintf(path, sizeof path, "%smkdxhook.log", g_dir);
         g_log = fopen(path, "w");
-        snprintf(g_ini, sizeof g_ini, "%smkdxhook.ini", g_dir);
+        // The launcher keeps one mkdxhook.ini per game profile and passes its path
+        // (Windows syntax: native on Windows, Z:\... under Wine) in MKDX_HOOK_INI.
+        const char *ini = getenv("MKDX_HOOK_INI");
+        if (ini && ini[0]) snprintf(g_ini, sizeof g_ini, "%s", ini);
+        else snprintf(g_ini, sizeof g_ini, "%smkdxhook.ini", g_dir);
         hlog("mkdxhook carregado. pasta: %s", g_dir);
+        hlog("mkdxhook.ini: %s", g_ini);
         exe_range();
         log_system();
         AddVectoredExceptionHandler(1, crash_logger);

@@ -355,4 +355,30 @@ EN = {
     "Continuar jogando": "Keep playing",
     "Salvar e sair": "Save and quit",
     "Controle: ◀ ▶ escolhe · A confirma · B continua": "Controller: ◀ ▶ pick · A confirm · B keep playing",
+    # profiles (config.py, profiles.py)
+    "Perfil do jogo": "Game profile",
+    "Padrão (pasta de dados)": "Default (data folder)",
+    "Abrir": "Open",
+    "Novo…": "New…",
+    "Renomear…": "Rename…",
+    "Duplicar…": "Duplicate…",
+    "Excluir…": "Delete…",
+    "Prefixo Wine próprio deste perfil": "This profile has its own Wine prefix",
+    "Pasta: {path} · saves: {saves} · prefixo: {prefix}": "Folder: {path} · saves: {saves} · prefix: {prefix}",
+    "próprio": "own",
+    "compartilhado": "shared",
+    "Não foi possível abrir o perfil: {error}": "Could not open the profile: {error}",
+    "Novo perfil": "New profile",
+    "Nome do perfil (letras, números, ponto, hífen ou sublinhado):":
+        "Profile name (letters, numbers, dot, dash or underscore):",
+    "Perfis": "Profiles",
+    "Renomear perfil": "Rename profile",
+    "Novo nome:": "New name:",
+    "Duplicar perfil": "Duplicate profile",
+    "Nome do novo perfil:": "Name of the new profile:",
+    "Excluir perfil": "Delete profile",
+    "Excluir o perfil '{name}'?\n\n{path}\nsaves: {saves} · prefixo: {prefix}\n\n"
+    "Os saves e o prefixo próprio deste perfil serão apagados.":
+        "Delete the profile '{name}'?\n\n{path}\nsaves: {saves} · prefix: {prefix}\n\n"
+        "This profile's saves and its own prefix will be deleted.",
 }

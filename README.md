@@ -61,6 +61,9 @@ cards that keep your progress, controller setup in a window, and the English fan
 - 🖥️ **Custom render size (experimental).** `[Video] CustomResolution` (default `1360x768`, also
   in **Controls & Banapass → Video**) sets the back-buffer/swap-chain size, e.g. `1920x1080`; see
   [Video and custom resolution](#video-and-custom-resolution) for limits and the rendering caveat.
+- 🧑‍🤝‍🧑 **Profiles.** Named sets of settings, saves and (optionally) a Wine prefix:
+  `--profile NAME` or the profile box in the settings window. The default profile is the data
+  folder, so nothing changes if you don't use them.
 - 📦 **Portable.** Everything lives in one data folder (`recompdata`), so moving or backing up the
   game is copying a folder.
 
@@ -520,17 +523,62 @@ online is still experimental (the seat networking path is Linux-first).
 ```
 recompdata/                ← next to the program, or the folder RecompLauncher gives
 ├── game/                  the built game: a copy of yours (shared on disk where possible) + loader
-│   ├── mkdxhook.ini       controls and options
+│   ├── mkdxhook.ini       controls and options (default profile)
 │   └── mkdxhook.log       loader log
+├── profiles/<name>/       named profiles (see Profiles below)
+│   ├── mkdxhook.ini       that profile's controls and options
+│   ├── saves/F, saves/G   that profile's game data drives
+│   └── pfx/               only when the profile has its own Wine prefix
 ├── cards/                 Banapass cards (your progress)
 ├── clones/                clone-battle records, one per card (mkdx-clone/1)
-├── saves/F, saves/G       the game's own data drives
-├── pfx/                   Wine prefix (Linux)
+├── saves/F, saves/G       the game's own data drives (default profile)
+├── pfx/                   Wine prefix (Linux; default profile)
 ├── cache/                 the downloaded translation
 ├── english-backup/        original bytes, to switch back to Japanese
 ├── server.log             local Banapass server log
 └── arcadegdx.ini          the folder of your copy and the language
 ```
+
+## Profiles (settings, saves and Wine prefix)
+
+A **profile** is a named set of the three things that usually differ between
+players or cabinets: the loader settings (`mkdxhook.ini`: controls, options,
+video, force feedback, network, chat/voice and the card in use), the game's own
+`F:`/`G:` data drives and, when you want one, a separate Wine prefix.
+
+The **default profile is the data folder itself**, so nothing changes if you
+never use this: `--data` keeps meaning the same single folder and the offline
+Banapass cards keep working exactly as before.
+
+```sh
+python3 run.py --profile player-2 --config       # settings window for that profile
+python3 run.py --profile player-2 --play         # play with its settings, saves and prefix
+python3 run.py --profile player-2 testmode list  # any command accepts --profile
+
+python3 run.py profiles list                    # * marks the active one
+python3 run.py profiles create player-2         # settings copied from the default profile
+python3 run.py profiles create guest --from player-2 --copy-saves
+python3 run.py profiles duplicate player-2 player-2b
+python3 run.py profiles rename player-2 player-3
+python3 run.py profiles prefix player-2 --own   # separate Wine prefix (set up on the next build)
+python3 run.py profiles delete player-3 --force
+```
+
+**Controls & Banapass → Game profile** lists the profiles: pick one and press
+**Open** to reopen the window on it, or use **New / Rename / Duplicate /
+Delete**. The *own Wine prefix* tick applies to the selected profile.
+
+A profile owns `profiles/<name>/mkdxhook.ini`, `saves/F`, `saves/G` and,
+optionally, `pfx/`. Shared by all profiles: the built game (`game/`), Banapass
+cards (`cards/`), clones, the identity token, caches and logs. A profile without
+a `pfx` folder uses the data folder's prefix, so a new profile can play right
+away; `profiles prefix NAME --own` gives it its own (the next build installs the
+Microsoft runtimes there).
+
+Profiles are for switching people or settings on one seat. Two games running at
+the same time still need one `--data` folder per seat (see [Online
+matching](#online-matching-world-2-or-4-players)), because the Banapass server
+port and the loader log belong to the data folder.
 
 ## How it works
 

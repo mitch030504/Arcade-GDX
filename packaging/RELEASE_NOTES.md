@@ -21,6 +21,15 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   `tests/test_analog.py`.
 - **NOTICE screen**: now shown by default, matching the cabinet and TeknoParrot's
   `SkipNoticeScreen = 0`; set `[Options] SkipNotice = 1` (or `MKDX_SKIP_NOTICE=1`) to skip it.
+### Game profiles (next release, fork)
+- **Named profiles** for the settings that usually differ between players or cabinets:
+  `--profile NAME` (any command) moves `mkdxhook.ini`, the game's `F:`/`G:` saves and, optionally,
+  the Wine prefix into `profiles/NAME/`. The default profile is the data folder itself, so
+  `--data` and the offline Banapass cards behave exactly as before. Manage them with
+  `run.py profiles list|create|duplicate|rename|delete|prefix` or the **Game profile** box in
+  **Controls & Banapass** (selector plus new/rename/duplicate/delete). A profile without its own
+  `pfx/` reuses the data folder's prefix. Tests: `tests/test_profiles.py`.
+
 
 ### Camera QR scanning (next release, fork)
 - **Game QR codes through the camera** (`[Camera] QRScan = 1`, `QRInterval = 6`, also in

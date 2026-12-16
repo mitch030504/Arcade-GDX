@@ -8,6 +8,9 @@
   ArcadeGDX --config                      controls, Banapass cards and options
   --data DIR                              where everything goes (default: recompdata beside the program;
                                           RecompLauncher passes its own)
+  --profile NAME                          use a named game profile (settings, saves and Wine prefix)
+                                          under DIR/profiles; "default" is DIR itself
+Profiles: profiles list|show|create|duplicate|rename|delete|prefix (see agdx/profiles.py).
 Internal: server, popup card|pause, english apply|revert|status.
 Test Mode record: testmode list|verify|backup|edit (operator settings, see agdx/testmode.py).
 Analog calibration: analog show|set|from-record|clear (see agdx/analog.py).
@@ -88,10 +91,29 @@ def main(argv=None):
     data = _pop(argv, "--data", True)
     if data:
         os.environ["ARCADEGDX_DATA"] = os.path.abspath(os.path.expanduser(data))
+    from . import paths
     if _pop(argv, "--version"):
-        from . import paths
         print(f"{paths.APP} {paths.VERSION}")
         return 0
+    profile = _pop(argv, "--profile", True)
+    if profile is not None:
+        if not profile.strip():
+            print("--profile needs a name (use --profile default for the data folder)", file=sys.stderr)
+            return 2
+        from . import profiles
+        try:
+            name = profiles.validate(profile)
+        except profiles.ProfileError as e:
+            print(f"--profile: {e}", file=sys.stderr)
+            return 2
+        if name:
+            found = profiles.find(name)          # names are case-insensitive: use the folder's
+            if not found:
+                print(f"--profile: '{name}' does not exist. Create it with: "
+                      f"run.py profiles create {name}", file=sys.stderr)
+                return 2
+            name = found
+        paths.use_profile(name)
 
     sub = argv[0] if argv and not argv[0].startswith("-") else None
     if sub == "server":
@@ -121,6 +143,9 @@ def main(argv=None):
     if sub == "chatvoice":
         from . import chatvoice
         return chatvoice.main(argv[1:]) or 0
+    if sub == "profiles":
+        from . import profiles
+        return profiles.main(argv[1:]) or 0
     if sub == "_world_seat":
         from . import world
         return world.seat_child_main(argv[1:]) or 0

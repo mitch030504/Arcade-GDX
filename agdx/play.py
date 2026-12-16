@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import paths, plat, prepare, resolution
+from . import paths, plat, prepare, profiles, resolution
 from .chatvoice import (ChatVoiceConfig, ChatVoiceError, ChatVoiceHub,
                         DirectVoiceTransport, allocate_udp_socket)
 from .chatvoice import read_config as read_chatvoice_config
@@ -295,6 +295,8 @@ def play(lang=None, extra=()):
         prepare.save_settings(lang=lang)
         if got != lang:
             print("The English translation isn't downloaded yet: build again to get it.", flush=True)
+    if paths.PROFILE:
+        profiles.ensure(paths.PROFILE)            # settings seeded from the default profile
     prepare.install_loader()
     clear_boot_limit()
     # A previous crash/kill while a popup was open could leave the FFB stop
@@ -368,6 +370,9 @@ def play(lang=None, extra=()):
             cmd, env = [os.path.join(paths.GAME, paths.GAME_EXE)], paths.child_env(drive_env)
         else:
             cmd, env = linux_cmd()
+        ini = paths.hook_ini()
+        if ini:
+            env["MKDX_HOOK_INI"] = ini           # the loader reads this profile's settings
         cmd += list(extra)
         if online is not None:
             p = online.spawn(cmd, env, paths.GAME)

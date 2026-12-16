@@ -202,6 +202,7 @@
   "saves": [
     "{data}/cards",
     "{data}/saves",
+    "{data}/profiles",
     "{data}/game/mkdxhook.ini"
   ],
   "folders": {

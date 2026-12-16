@@ -30,6 +30,9 @@
 - Itens promocionais (QR) liberados e narrador desligado por padrão.
 - Boot rápido: o carregamento do gabinete cai de uns 80 s para uns 35 s até a demonstração, e a tela NOTICE é pulada. As duas coisas são opções.
 - **Tela cheia estável no Linux** com o gamescope: o Alt+Tab não deixa mais a imagem presa no canto.
+- **Perfis:** conjuntos nomeados de configuração, saves e (se quiser) prefixo Wine.
+  `--profile NOME` na linha de comando ou a caixa de perfis em **Controles e idioma**. O perfil
+  padrão é a própria pasta de dados: nada muda para quem não usa (veja o README em inglês).
 - **Resolução de renderização configurável (experimental):** `[Video] CustomResolution` no
   `mkdxhook.ini` (padrão `1360x768`, também em **Controles e idioma → Vídeo**), ex.: `1920x1080`.
   Valores diferentes de 1360x768 ainda podem afetar cena/interface/água; veja o README em inglês.

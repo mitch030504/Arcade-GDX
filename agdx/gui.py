@@ -46,7 +46,8 @@ def tr(s):
 class Builder(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"{paths.APP} {paths.VERSION}")
+        self.setWindowTitle(f"{paths.APP} {paths.VERSION}"
+                            + (f" — {paths.PROFILE}" if paths.PROFILE else ""))
         w = QWidget(); lay = QVBoxLayout(w)
         title = QLabel(f"<h1 style='margin:0'>🏁 {paths.APP}</h1>"
                        "<div style='color:#bbb'>Mario Kart Arcade GP DX · Linux &amp; Windows · "
@@ -160,12 +161,13 @@ class Builder(QMainWindow):
         apps = os.path.expanduser("~/.local/share/applications")
         os.makedirs(apps, exist_ok=True)
         icon = os.path.join(paths.INSTALL, "arcadegdx.png")
+        profile = f" --profile {paths.PROFILE}" if paths.PROFILE else ""
         for name, args, label in (("arcade-gdx", "--play", paths.APP),
                                   ("arcade-gdx-builder", "", paths.APP + " — Build & Settings")):
             with open(os.path.join(apps, name + ".desktop"), "w", encoding="utf-8") as f:
                 f.write("[Desktop Entry]\nType=Application\n"
                         f"Name={label}\nComment=Mario Kart Arcade GP DX\n"
-                        f"Exec=\"{launcher}\" {args} --data \"{paths.DATA}\"\n"
+                        f"Exec=\"{launcher}\" {args} --data \"{paths.DATA}\"{profile}\n"
                         f"Icon={icon if os.path.exists(icon) else 'applications-games'}\n"
                         "Terminal=false\nCategories=Game;\n")
         QMessageBox.information(self, paths.APP, tr("Shortcut added to your applications menu."))
