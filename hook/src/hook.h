@@ -42,6 +42,7 @@ void *amauth_create(const GUID *iid);
 void patches_apply(HMODULE exe);
 void net_hooks(HMODULE exe);
 void video_hooks(HMODULE exe);
+void highres_apply(HMODULE exe);   // highres.c (A6 guest patches)
 void exit_hooks(HMODULE exe);
 void profile_start(void);
 

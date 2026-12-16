@@ -1,4 +1,5 @@
 """Host tests for CustomResolution parsing/validation and launcher gamescope sizing."""
+import configparser
 import os
 import sys
 import tempfile
@@ -49,6 +50,17 @@ class TestResolutionParse(unittest.TestCase):
         self.assertEqual((resolution.MAX_WIDTH, resolution.MAX_HEIGHT), (7680, 4320))
         self.assertEqual(resolution.MAX_PIXELS, 7680 * 4320)
         self.assertEqual(resolution.DEFAULT, "1360x768")
+
+
+class TestShippedVideoDefaults(unittest.TestCase):
+    def test_ini_ships_highres_guest_patches_on(self):
+        """[Video] HighResPatches defaults on so a custom size reaches the guest."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        cp = configparser.ConfigParser(interpolation=None)
+        cp.optionxform = str
+        cp.read(os.path.join(root, "hook", "mkdxhook.ini"), encoding="utf-8")
+        self.assertEqual(cp.getint("Video", "HighResPatches"), 1)
+        self.assertEqual(cp.get("Video", "CustomResolution"), "1360x768")
 
 
 class TestPlayResolution(unittest.TestCase):

@@ -59,7 +59,8 @@ cards that keep your progress, controller setup in a window, and the English fan
 - 🖥️ **Steady full screen on Linux.** With gamescope installed, Alt+Tab never leaves the picture
   stuck in a corner.
 - 🖥️ **Custom render size (experimental).** `[Video] CustomResolution` (default `1360x768`, also
-  in **Controls & Banapass → Video**) sets the back-buffer/swap-chain size, e.g. `1920x1080`; see
+  in **Controls & Banapass → Video**) sets the back-buffer/swap-chain size, e.g. `1920x1080`, and
+  `HighResPatches` scales the game's video config, 2D UI, water targets and QR preview with it; see
   [Video and custom resolution](#video-and-custom-resolution) for limits and the rendering caveat.
 - 🧑‍🤝‍🧑 **Profiles.** Named sets of settings, saves and (optionally) a Wine prefix:
   `--profile NAME` or the profile box in the settings window. The default profile is the data
@@ -235,13 +236,24 @@ stretches the back buffer), and falls back to borderless if exclusive full scree
 gamescope's virtual screen (`-w/-h`) follows the same value; with `Borderless = auto` under Wine the
 loader only hooks when the value differs from 1360x768.
 
+With a non-default resolution the loader also applies the guest-side high-resolution
+patches ported from the main project (`[Video] HighResPatches = 1`, the default):
+
+- the game's video-config object and screen-mode object follow the configured size, so
+  the 3D scene targets and viewports are built at that size;
+- the 2D UI ortho matrix is forced to the 1360x768 design matrix, so the interface scales
+  to the frame instead of sitting in the top-left quadrant;
+- the five 1360x768 water G-buffer render targets are scaled with the scene (the
+  2026 water/lighting fix), while the fixed 1280x640 reflection and 480x480/256x256
+  targets stay as designed;
+- the QR camera preview rectangle is scaled from the design canvas to the frame.
+
 > [!WARNING]
-> **Non-default resolutions are experimental.** Changing the back-buffer size does not yet port
-> the game's high-resolution rendering work (gap A6): the guest still assumes 1360x768 for the 3D
-> scene targets, 2D UI layout and the five water G-buffer targets, and the 2026 water/lighting fix
-> is not implemented in the fork. Expect scaling/cropping, unscaled UI or water/lighting artifacts
-> at non-default sizes. Keep 1360x768 unless you are testing; true high-resolution support needs
-> guest-side scene/UI/water patches and live validation.
+> **Non-default resolutions are still experimental.** The guest patches are
+> byte-guarded against `MK_AGP3_FINAL.exe` 1.18.16 and are host-tested, but the fork's
+> 1440p path has not been validated live yet: a race/menu capture at 2560x1440 plus a
+> 1360x768 control is still required before claiming full high-resolution rendering.
+> Keep 1360x768 unless you are testing.
 
 ## Banapass cards
 

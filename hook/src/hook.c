@@ -318,6 +318,7 @@ static void install_hooks(void) {
     camera_hooks(exe);
     net_hooks(exe);
     video_hooks(exe);
+    highres_apply(exe);
     exit_hooks(exe);
     drive_hooks(exe);
     dinput_hooks(exe);

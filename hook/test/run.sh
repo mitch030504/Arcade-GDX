@@ -15,6 +15,7 @@ $CC -O2 -Wall -Wextra -o "$OUT/switch_snapshot_test" src/input_map.c test/switch
 $CC -O2 -Wall -Wextra -I src -o "$OUT/divlen_test" test/divlen_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/camera_transform_test" src/camera_transform.c test/camera_transform_test.c
 $CC -O2 -Wall -Wextra -I src -o "$OUT/video_res_test" src/video_res.c test/video_res_test.c
+$CC -O2 -Wall -Wextra -I src -o "$OUT/highres_test" src/highres_logic.c test/highres_test.c -lm
 $CC -O2 -Wall -Wextra -o "$OUT/qr_test" src/qr.c test/qr_fixture.c test/qr_test.c -lm
 $CC -O2 -Wall -Wextra -o "$OUT/analog_cal_test" src/analog_cal.c test/analog_cal_test.c
 $CC -O2 -Wall -Wextra -o "$OUT/boot_seq_test" src/boot_seq.c test/boot_seq_test.c
@@ -27,6 +28,7 @@ $CC -O2 -Wall -Wextra -o "$OUT/boot_seq_test" src/boot_seq.c test/boot_seq_test.
 "$OUT/divlen_test"
 "$OUT/camera_transform_test"
 "$OUT/video_res_test"
+"$OUT/highres_test"
 "$OUT/qr_test"
 "$OUT/analog_cal_test"
 "$OUT/boot_seq_test"

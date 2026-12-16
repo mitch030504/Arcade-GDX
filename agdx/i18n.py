@@ -104,6 +104,9 @@ EN = {
         "Back-buffer (swapchain) resolution, e.g. 1920x1080. The cabinet default is 1360x768. Values other than 1360x768 are experimental: the game's scene, UI and water/lighting may still assume 1360x768.",
     "Resolução inválida. Use LARGURAxALTURA (ex.: 1920x1080), entre 320x240 e 7680x4320.":
         "Invalid resolution. Use WIDTHxHEIGHT (e.g. 1920x1080), between 320x240 and 7680x4320.",
+    "Escalar cena, interface e água do jogo (A6)": "Scale the game's scene, UI and water (A6)",
+    "Corrige a configuração de vídeo do jogo, a interface 2D e os alvos da água para a resolução escolhida. Só tem efeito quando a resolução é diferente de 1360x768; a validação ao vivo em 1440p ainda está pendente.":
+        "Fixes the game's video config, 2D UI and water targets for the chosen resolution. Only effective when the resolution differs from 1360x768; live 1440p validation is still pending.",
     # binding names (config.describe)
     "clique analógico esq.": "left stick click",
     "clique analógico dir.": "right stick click",

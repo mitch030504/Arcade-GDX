@@ -35,7 +35,9 @@
   padrão é a própria pasta de dados: nada muda para quem não usa (veja o README em inglês).
 - **Resolução de renderização configurável (experimental):** `[Video] CustomResolution` no
   `mkdxhook.ini` (padrão `1360x768`, também em **Controles e idioma → Vídeo**), ex.: `1920x1080`.
-  Valores diferentes de 1360x768 ainda podem afetar cena/interface/água; veja o README em inglês.
+  Com `[Video] HighResPatches = 1` (padrão) o loader também corrige a configuração de vídeo do jogo,
+  a interface 2D, os alvos da água e a prévia da câmera para a resolução escolhida; a validação ao
+  vivo em 1440p ainda está pendente. Veja o README em inglês.
 
 ## Como usar
 

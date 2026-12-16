@@ -103,11 +103,15 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   swap-chain/ResizeBuffers to the configured size (stretched to the borderless window), and keeps
   the borderless fallback when exclusive full screen fails. On Linux gamescope's internal size
   (`-w/-h`) follows the option too.
-- **Experimental / A6 not solved:** this changes the render/back-buffer size, not the game's 3D
-  scene targets, UI layout or water/lighting fixes. The guest still assumes 1360x768 in places, so
-  non-default resolutions may show scaling/layout issues or water/lighting artifacts; the default
-  `1360x768` path is unchanged. True high-resolution parity needs guest-side scene/UI/water patches
-  and live validation.
+- **Guest-side high-resolution patches (A6 subset, experimental):** with a non-default
+  `CustomResolution`, `[Video] HighResPatches = 1` (default) ports the main project's proven fixes:
+  the game's video-config and screen-mode objects follow the configured size (3D scene targets and
+  viewports), the 2D UI ortho is forced to the 1360x768 design matrix (so it scales to the frame),
+  the five 1360x768 water G-buffer targets scale with the scene while the fixed 1280x640 reflection
+  and 480x480/256x256 targets stay as designed, and the QR camera preview rectangle is scaled.
+  Every site is byte-guarded against `MK_AGP3_FINAL.exe` 1.18.16 and does nothing at 1360x768.
+- **Still live-validation pending:** the 1440p path is host-tested, not yet proven in a real race
+  with a 1360x768 control. Keep `1360x768` unless you are testing.
 
 ### Controller fixes (next release, fork)
 - **Test Mode navigation can be scripted**: `[Test] KeysAtMs` in `mkdxhook.ini` (or
