@@ -110,6 +110,11 @@ and once built the game keeps playing even if you move or delete your own copy.
 | Optional | **gamescope** (steady full screen), gamemode | — |
 | GPU | Vulkan 1.1 (the game runs through DXVK) | Direct3D 9 |
 
+With the native Linux backend (`[General] Backend = native`, see
+[Native Linux backend](#native-linux-backend-no-wine)) Wine, winetricks and
+cabextract are not needed: the release's native runtime plus 32-bit Vulkan
+drivers and SDL3 are.
+
 Linux packages, for example: `sudo pacman -S wine winetricks cabextract gamescope` (Arch/CachyOS) or
 `sudo apt install wine winetricks cabextract` (Ubuntu/Debian). A copy of winetricks ships in the
 release in case your system has none.
@@ -713,12 +718,48 @@ loads it at start, and the loader then:
   v4l2 feeder;
 - adds the options: promo items, narrator, fast boot, skip NOTICE, the card window hook and the pause combo.
 
-On Linux the game runs through Wine with DXVK in a prefix of its own. The build step copies your
+On Linux the game runs through Wine with DXVK in a prefix of its own by default
+(the native backend below runs it without Wine). The build step copies your
 game into `recompdata/game` the cheapest way the disk allows: a reflink on btrfs/XFS (no extra
 space, independent files), a hard link on the same disk, or a full copy (about 6.5 GB) on another
 one. The ~110 files the translation patches are always real copies, so your own copy never changes.
 On top of that, expect about 2.5 GB with English (the patched files, the original bytes kept to go
 back to Japanese, the downloaded translation and, on Linux, the Wine prefix).
+
+## Native Linux backend (no Wine)
+
+On Linux the launcher can run the native runtime of the main project
+(`mariokartdx-linux`, the static recompilation compiled as a Linux ELF) instead
+of the Windows executable under Wine. It is the same game code, but with native
+Win32/Direct3D shims and DXVK Native on Vulkan: no Wine prefix, no winetricks,
+no `bngrw.dll` and no Wine drive mapping.
+
+```ini
+[General]
+Backend = native        ; wine (default) | native
+[Native]
+Binary = /path/to/mariokartdx-linux   ; empty = auto-detect
+```
+
+The same fields are in the Arcade GDX window and in **Controls & Banapass →
+Backend do jogo (Linux)**. With `Binary` empty the launcher checks
+`$ARCADEGDX_NATIVE_BINARY`, the release's `native/` (or `bin/`) folder and a
+sibling `../mkdx-x64-wt/build-check32/mariokartdx-linux`, in that order. A
+configured path that is missing or not an executable ELF stops Play with the
+reason instead of falling back silently.
+
+The settings that have a native equivalent are translated to the runtime's
+`ES3_*` variables: `CustomResolution` (render and window size), `UIAspect`
+(ultrawide 2D interface), `Borderless`, force feedback enable/gain, camera
+device/rotation/mirror, deadzone, wheel preference, cabinet IP for online
+matching, skip NOTICE and the Test Mode record directory. The user's Vulkan ICD
+and any `ES3_*` already in the environment are kept.
+
+The loader-side features do not map: controller bindings and the input helper,
+the Banapass card server/picker (the native runtime uses a card image file),
+camera QR scanning, promo items, narrator, fast boot, pause combo, frame limit
+and the high-res guest patches. Full table, requirements and troubleshooting:
+[docs/native-backend.md](docs/native-backend.md).
 
 ## Building from source
 

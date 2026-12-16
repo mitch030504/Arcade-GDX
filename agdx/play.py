@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 from . import paths, plat, prepare, profiles, resolution, upscaler
+from . import native
 from .chatvoice import (ChatVoiceConfig, ChatVoiceError, ChatVoiceHub,
                         DirectVoiceTransport, allocate_udp_socket)
 from .chatvoice import read_config as read_chatvoice_config
@@ -124,10 +125,8 @@ def link_drive(letter, target):
     os.symlink(target, p)
 
 
-def linux_cmd():
-    link_drive("f", paths.SAVES_F)
-    link_drive("g", paths.SAVES_G)
-    cmd = ["wine", paths.GAME_EXE]
+def display_wrap(cmd):
+    """gamescope/gamemode around the game command (same for both backends)."""
     if shutil.which("gamemoderun"):
         cmd = ["gamemoderun"] + cmd
     # The game runs full screen at its configured render size (1360x768 by default). Without help,
@@ -144,7 +143,26 @@ def linux_cmd():
     elif up != "off":
         print(f"[video] Upscaler={up} only works under gamescope (Linux); using linear scaling",
               flush=True)
-    return cmd, paths.wine_env()
+    return cmd
+
+
+def native_cmd():
+    """The native Linux runtime (main project) with the fork settings mapped to ES3_*."""
+    tree = native.testmode_tree(os.path.join(paths.DATA, "native"),
+                                paths.SAVES_F, paths.SAVES_G)
+    plan = native.launch_plan(testmode_dir=tree)
+    for warning in plan.warnings:
+        print(f"[native] {warning}", flush=True)
+    return display_wrap(list(plan.argv)), plan.env
+
+
+def linux_cmd():
+    if native.enabled():
+        # No Wine drives, prefix, wineserver or loader DLLs in this backend.
+        return native_cmd()
+    link_drive("f", paths.SAVES_F)
+    link_drive("g", paths.SAVES_G)
+    return display_wrap(["wine", paths.GAME_EXE]), paths.wine_env()
 
 
 def windows_drives():
@@ -359,7 +377,8 @@ def play(lang=None, extra=()):
             print("The English translation isn't downloaded yet: build again to get it.", flush=True)
     if paths.PROFILE:
         profiles.ensure(paths.PROFILE)            # settings seeded from the default profile
-    prepare.install_loader()
+    native_mode = native.enabled()
+    prepare.install_loader(with_hook=not native_mode)
     clear_boot_limit()
     # Opt-in account card download before the session reads the card (also
     # before WorldName resolves the card's OnlineName).  Off by default.
@@ -434,8 +453,11 @@ def play(lang=None, extra=()):
         # feeder inside the namespace (see OnlineSession.spawn /
         # world.seat_child_main).
         seat_netns = online is not None and bool(getattr(wcfg, "netns", False))
-        srv = None if seat_netns else server.start(server_port())
-        cam = camera.start() if not (paths.WINDOWS or seat_netns) else None
+        # The Banapass HTTP server and the camera feeder serve the Windows
+        # loader (bngrw.dll).  The native runtime reads its card image and the
+        # camera device itself, so they stay off in that backend.
+        srv = None if (seat_netns or native_mode) else server.start(server_port())
+        cam = camera.start() if not (paths.WINDOWS or seat_netns or native_mode) else None
         if paths.WINDOWS:
             made, drive_env = windows_drives()
             cmd, env = [os.path.join(paths.GAME, paths.GAME_EXE)], paths.child_env(drive_env)
@@ -459,7 +481,7 @@ def play(lang=None, extra=()):
                   f"connected={snap.get('connected_slots')} "
                   f"disconnected={snap.get('disconnected_slots')}",
                   flush=True)
-        if not paths.WINDOWS:
+        if not paths.WINDOWS and not native_mode:
             try:
                 plat.run_quiet(["wineserver", "-w"], env=paths.wine_env(), timeout=20)
             except subprocess.TimeoutExpired:
@@ -468,8 +490,14 @@ def play(lang=None, extra=()):
     except prepare.Fail as e:
         message(str(e))
         return 1
+    except native.NativeError as e:
+        message(f"Couldn't start the native game: {e}")
+        return 1
     except FileNotFoundError as e:
-        message(f"Couldn't start the game: {e}. On Linux, Wine must be installed.")
+        if native_mode:
+            message(f"Couldn't start the native game: {e}. Check [Native] Binary.")
+        else:
+            message(f"Couldn't start the game: {e}. On Linux, Wine must be installed.")
         return 1
     except world.WorldError as e:
         message(str(e))

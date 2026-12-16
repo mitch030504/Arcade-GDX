@@ -43,6 +43,13 @@
   gabinete com `[Video] UIAspect = safe` (padrão; `stretch` estica, como antes). A validação ao vivo
   em 1440p e nas ultrawide ainda está pendente. As métricas de janela/monitor do sistema não são
   alteradas (o A5 já fixa o modo e a swap chain do D3D). Veja o README em inglês.
+- **Backend nativo no Linux (sem Wine):** além do padrão Wine + DXVK, dá para rodar o runtime
+  Linux do projeto principal (`mariokartdx-linux`, Vulkan nativo) com
+  `[General] Backend = native` e `[Native] Binary` apontando para o executável (vazio = detecta).
+  Nesse modo nada de prefixo Wine, winetricks ou `bngrw.dll` é preparado; resolução, proporção da
+  interface, force feedback, câmera, zona morta e IP do gabinete são traduzidos para as variáveis
+  `ES3_*` do runtime. Bindings de controle, servidor de Banapass, QR da câmera e itens promocionais
+  não têm equivalente nativo. Detalhes: [docs/native-backend.md](docs/native-backend.md) (em inglês).
 
 ## Como usar
 
@@ -54,6 +61,9 @@
 
 No Linux você precisa de `wine`, `winetricks` e `cabextract`. O `gamescope` é opcional. No
 CachyOS/Arch: `sudo pacman -S wine winetricks cabextract gamescope`.
+
+Com o **backend nativo** (`[General] Backend = native`) o Wine não é usado: bastam o runtime
+`mariokartdx-linux`, drivers Vulkan de 32 bits e SDL3.
 
 O suporte a Windows ainda é **experimental**, porque ainda não foi testado num Windows de verdade.
 

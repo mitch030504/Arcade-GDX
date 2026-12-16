@@ -11,6 +11,29 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 [Visual C++ 2010 Redistributable **x86**](https://www.microsoft.com/download/details.aspx?id=26999) and the
 [DirectX End-User Runtime (June 2010)](https://www.microsoft.com/download/details.aspx?id=8109). See the README for everything else.
 
+### Native Linux backend (next release, fork)
+- **Run without Wine on Linux:** `[General] Backend = native` (default `wine`)
+  launches the main project's native Linux runtime (`mariokartdx-linux`,
+  Vulkan through DXVK Native) instead of `MK_AGP3_FINAL.exe` under Wine +
+  DXVK. `[Native] Binary` picks the runtime (empty = auto-detect from
+  `$ARCADEGDX_NATIVE_BINARY`, the release's `native/`/`bin/`, or a sibling
+  `../mkdx-x64-wt/build-check32` checkout); a bad path is reported, never
+  silently replaced. Also in the Arcade GDX window and **Controls & Banapass
+  → Backend do jogo (Linux)**.
+- In native mode the build skips the Wine prefix, winetricks, the Microsoft
+  runtime license and the `bngrw.dll`/`mkdxinput.exe` loader (it still keeps
+  `mkdxhook.ini` current), and Play starts the runtime with the game folder as
+  its working directory. Resolution (render and window), ultrawide 2D UI
+  aspect, fullscreen, force feedback, camera device/rotation/mirror, deadzone,
+  wheel preference, cabinet IP (online matching), skip NOTICE and the TestMode
+  record tree are mapped to the runtime's `ES3_*` variables; inherited Wine
+  variables are dropped and the user's Vulkan ICD/`ES3_*` overrides are kept.
+  Loader-only settings (bindings, Banapass HTTP server/card picker, camera QR,
+  promo items, narrator, fast boot, pause combo, fps limit, high-res patches)
+  do not map. Full table: `docs/native-backend.md`. Tests:
+  `tests/test_native.py`.
+
+
 ### Analog calibration and the NOTICE default (next release, fork)
 - **Analog calibration** (`[Analog]` in `mkdxhook.ini`, **Controls & Banapass → Ajustes**):
   the loader now publishes the JVS wheel/pedal values through the same six spans as the guest's

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QWidget, QButtonGroup, QSizePolicy)
 
 from . import analog, identity as idmod, paths, plat, profiles, resolution, upscaler
+from . import native
 from . import clone as clone_plane
 from .i18n import tx
 
@@ -1108,6 +1109,32 @@ class MainWindow(QMainWindow):
         self.profile_combo.currentIndexChanged.connect(self.refresh_profile_row)
         self.reload_profiles()
         il.addWidget(pg)
+
+        if not paths.WINDOWS:
+            nbg = QGroupBox(tx("Backend do jogo (Linux)")); nl = QGridLayout(nbg)
+            self.backend = QComboBox()
+            self.backend.addItem(tx("Wine + DXVK (compatível)"), native.WINE)
+            self.backend.addItem(tx("Nativo Linux (Vulkan, sem Wine)"), native.NATIVE)
+            stored = native.read_settings()
+            parsed = native.parse_backend(stored["backend"])[0]
+            self.backend.setCurrentIndex(max(0, self.backend.findData(parsed)))
+            self.backend.setToolTip(tx("Wine roda o MK_AGP3_FINAL.exe original; o nativo roda o runtime Linux "
+                                       "mariokartdx-linux do projeto principal, direto no Vulkan."))
+            self.native_binary = QLineEdit(stored["binary"])
+            self.native_binary.setPlaceholderText(tx("mariokartdx-linux (vazio = detectar)"))
+            self.native_binary.setToolTip(tx("Runtime Linux nativo. Vazio = detecta em ARCADEGDX_NATIVE_BINARY, "
+                                             "na pasta do release (native/ ou bin/) ou em ../mkdx-x64-wt/build-check32."))
+            b_nb = QPushButton(tx("Procurar…")); b_nb.clicked.connect(self.browse_native)
+            nb_row = QHBoxLayout(); nb_row.addWidget(self.native_binary, 1); nb_row.addWidget(b_nb)
+            self.native_status = QLabel(); self.native_status.setWordWrap(True)
+            self.native_status.setStyleSheet("color:#aaa")
+            nl.addWidget(QLabel(tx("Backend")), 0, 0); nl.addWidget(self.backend, 0, 1)
+            nl.addWidget(QLabel(tx("Runtime nativo")), 1, 0); nl.addLayout(nb_row, 1, 1)
+            nl.addWidget(self.native_status, 2, 0, 1, 2)
+            self.backend.currentIndexChanged.connect(self.on_backend)
+            self.native_binary.editingFinished.connect(self.on_backend)
+            il.addWidget(nbg)
+            self.refresh_native()
         il.addStretch(1)
         scroll.setWidget(inner)
         body.addWidget(scroll, 5)
@@ -1498,6 +1525,10 @@ class MainWindow(QMainWindow):
             f.write("; Arcade GDX — configuração do loader (editada pela janela de configurações)\n")
             self.cfg.write(f)
         os.replace(tmp, INI)
+        # Backend/Binary live in the same INI but are owned by agdx/native.py.
+        if hasattr(self, "backend"):
+            native.save_settings(backend=self.backend.currentData(),
+                                 binary=self.native_binary.text().strip())
         self._ini_mtime = os.path.getmtime(INI)
         self.dirty = False
         self.status.setText("✔ " + tx("Salvo — o jogo já está usando os novos controles."))
@@ -1548,6 +1579,10 @@ class MainWindow(QMainWindow):
         if hasattr(self, "v_upscaler"):
             self.v_upscaler.setCurrentIndex(max(0, self.v_upscaler.findData(upscaler.DEFAULT)))
             self.v_sharp.setValue(upscaler.SHARPNESS_DEFAULT)
+        if hasattr(self, "backend"):
+            self.backend.setCurrentIndex(max(0, self.backend.findData(native.WINE)))
+            self.native_binary.setText("")
+            self.on_backend()
         self.save()
 
     # -------------------------------------------------- perfis
@@ -1670,8 +1705,43 @@ class MainWindow(QMainWindow):
             return
         self.refresh_profile_row()
 
+    # -------------------------------------------------- backend
+    def browse_native(self):
+        start = os.path.dirname(self.native_binary.text().strip()) or paths.INSTALL
+        path, _ = QFileDialog.getOpenFileName(self, tx("Runtime nativo"), start)
+        if path:
+            self.native_binary.setText(path)
+            self.on_backend()
+
+    def on_backend(self, *_):
+        native.save_settings(backend=self.backend.currentData(),
+                             binary=self.native_binary.text().strip())
+        self.refresh_native()
+
+    def refresh_native(self):
+        if not hasattr(self, "backend"):
+            return
+        if self.backend.currentData() != native.NATIVE:
+            self.native_status.setText(tx(
+                "Wine + DXVK: o prefixo Wine e o loader (bngrw.dll) são usados (padrão)."))
+            return
+        try:
+            path, origin = native.find_binary(env={})
+        except native.NativeError as e:
+            self.native_status.setToolTip(str(e))
+            self.native_status.setText("✗ " + str(e).splitlines()[0])
+            return
+        self.native_status.setToolTip(path)
+        self.native_status.setText(f"✓ {native.elf_summary(path)} · {path} ({origin})")
+
     # -------------------------------------------------- helper
     def start_helper(self):
+        if getattr(self, "backend", None) is not None and \
+                self.backend.currentData() == native.NATIVE:
+            self.devices.setText(tx(
+                "Backend nativo: o teste ao vivo usa o helper do Wine e fica desligado. "
+                "Calibre no jogo (F10) ou no runtime nativo."))
+            return
         cmd, envd = plat.helper_cmd()
         if not os.path.exists(paths.HELPER):
             return
@@ -1759,7 +1829,9 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         self.nav.stop()
         self.proc.kill(); self.proc.waitForFinished(1000)
-        if not paths.WINDOWS and not game_running() and os.path.isdir(paths.PFX):
+        if not paths.WINDOWS and not game_running() and os.path.isdir(paths.PFX) and \
+                (getattr(self, "backend", None) is None or
+                 self.backend.currentData() != native.NATIVE):
             plat.run_quiet(["wineserver", "-k"], env=paths.wine_env())
         e.accept()
 

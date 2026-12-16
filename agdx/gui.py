@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout
                                QWidget)
 
 from .i18n import portuguese
-from . import paths, plat, prepare
+from . import paths, plat, prepare, native
 
 PT = {
     "Your copy of the game": "Sua cópia do jogo",
@@ -19,6 +19,13 @@ PT = {
     "Language": "Idioma",
     "English (fan translation)": "Inglês (tradução de fãs)",
     "Japanese (original)": "Japonês (original)",
+    "Backend": "Backend",
+    "Wine + DXVK (compatible)": "Wine + DXVK (compatível)",
+    "Native Linux (Vulkan, no Wine)": "Nativo Linux (Vulkan, sem Wine)",
+    "Native runtime": "Runtime nativo",
+    "mariokartdx-linux (empty = detect)": "mariokartdx-linux (vazio = detectar)",
+    "Wine + DXVK: the original Windows executable runs in a Wine prefix.":
+        "Wine + DXVK: o executável original do Windows roda num prefixo Wine.",
     "Build": "Build",
     "Play": "Jogar",
     "Controls & Banapass": "Controles e Banapass",
@@ -56,9 +63,10 @@ class Builder(QMainWindow):
         note = QLabel(tr("Your copy is never changed: Arcade GDX builds its own game folder from it and keeps everything in its data folder."))
         note.setWordWrap(True); note.setStyleSheet("color:#aaa"); lay.addWidget(note)
 
+        self.lic = None
         if not paths.WINDOWS:
-            lic = QLabel(tr("Build installs Microsoft's DirectX 9 and Visual C++ 2010 runtimes in the game's own Wine prefix (winetricks), under Microsoft's license."))
-            lic.setWordWrap(True); lic.setStyleSheet("color:#aaa"); lay.addWidget(lic)
+            self.lic = QLabel(tr("Build installs Microsoft's DirectX 9 and Visual C++ 2010 runtimes in the game's own Wine prefix (winetricks), under Microsoft's license."))
+            self.lic.setWordWrap(True); self.lic.setStyleSheet("color:#aaa"); lay.addWidget(self.lic)
         lay.addWidget(QLabel("<b>" + tr("Your copy of the game") + "</b>"))
         row = QHBoxLayout()
         self.src = QLineEdit(prepare.setting("source"))
@@ -73,6 +81,27 @@ class Builder(QMainWindow):
         self.lang.addItem(tr("Japanese (original)"), "ja")
         self.lang.setCurrentIndex(0 if prepare.setting("lang", "en") == "en" else 1)
         row.addWidget(self.lang); row.addStretch(1); lay.addLayout(row)
+
+        if not paths.WINDOWS:
+            stored = native.read_settings()
+            row = QHBoxLayout()
+            row.addWidget(QLabel("<b>" + tr("Backend") + "</b>"))
+            self.backend = QComboBox()
+            self.backend.addItem(tr("Wine + DXVK (compatible)"), native.WINE)
+            self.backend.addItem(tr("Native Linux (Vulkan, no Wine)"), native.NATIVE)
+            self.backend.setCurrentIndex(max(0, self.backend.findData(
+                native.parse_backend(stored["backend"])[0])))
+            row.addWidget(self.backend)
+            self.native_binary = QLineEdit(stored["binary"])
+            self.native_binary.setPlaceholderText(tr("mariokartdx-linux (empty = detect)"))
+            b_nb = QPushButton(tr("Browse…")); b_nb.clicked.connect(self.browse_native)
+            row.addWidget(self.native_binary, 1); row.addWidget(b_nb)
+            lay.addLayout(row)
+            self.native_status = QLabel(); self.native_status.setWordWrap(True)
+            self.native_status.setStyleSheet("color:#aaa"); lay.addWidget(self.native_status)
+            self.backend.currentIndexChanged.connect(self.on_backend)
+            self.native_binary.editingFinished.connect(self.on_backend)
+            self.refresh_native()
 
         self.bar = QProgressBar(); self.bar.setRange(0, 1000); lay.addWidget(self.bar)
         self.status = QLabel(); lay.addWidget(self.status)
@@ -103,11 +132,42 @@ class Builder(QMainWindow):
         self.status.setText(tr("Ready to play.") if built else tr("Not built yet."))
         if built:
             self.bar.setValue(1000)
+        self.refresh_native()
 
     def browse(self):
         d = QFileDialog.getExistingDirectory(self, tr("Your copy of the game"), self.src.text() or os.path.expanduser("~"))
         if d:
             self.src.setText(d)
+
+    def browse_native(self):
+        start = os.path.dirname(self.native_binary.text().strip()) or paths.INSTALL
+        path, _ = QFileDialog.getOpenFileName(self, tr("Native runtime"), start)
+        if path:
+            self.native_binary.setText(path)
+            self.on_backend()
+
+    def on_backend(self, *_):
+        native.save_settings(backend=self.backend.currentData(),
+                             binary=self.native_binary.text().strip())
+        self.refresh_native()
+
+    def refresh_native(self):
+        if not hasattr(self, "backend"):
+            return
+        if self.lic is not None:
+            self.lic.setVisible(self.backend.currentData() != native.NATIVE)
+        if self.backend.currentData() != native.NATIVE:
+            self.native_status.setText(tr(
+                "Wine + DXVK: the original Windows executable runs in a Wine prefix."))
+            return
+        try:
+            path, origin = native.find_binary(env={})
+        except native.NativeError as e:
+            self.native_status.setToolTip(str(e))
+            self.native_status.setText("✗ " + str(e).splitlines()[0])
+            return
+        self.native_status.setToolTip(path)
+        self.native_status.setText(f"✓ {native.elf_summary(path)} · {path} ({origin})")
 
     def build(self):
         src = self.src.text().strip()
@@ -124,8 +184,9 @@ class Builder(QMainWindow):
         self.proc.setProcessEnvironment(env)
         self.proc.readyReadStandardOutput.connect(self.on_out)
         self.proc.finished.connect(self.on_done)
-        cmd = paths.self_cmd("--prepare", f"--game={src}", f"--lang={self.lang.currentData()}", "--force",
-                             "--accept-microsoft-runtimes")
+        cmd = paths.self_cmd("--prepare", f"--game={src}", f"--lang={self.lang.currentData()}", "--force")
+        if not (hasattr(self, "backend") and self.backend.currentData() == native.NATIVE):
+            cmd.append("--accept-microsoft-runtimes")
         self.proc.start(cmd[0], cmd[1:])
 
     def on_out(self):
@@ -148,6 +209,12 @@ class Builder(QMainWindow):
             self.status.setText(tr("The build stopped. The reason is in the last lines above."))
 
     def play(self):
+        if hasattr(self, "backend") and self.backend.currentData() == native.NATIVE:
+            try:
+                native.find_binary()
+            except native.NativeError as e:
+                QMessageBox.warning(self, paths.APP, str(e))
+                return
         cmd = paths.self_cmd("--play", f"--lang={self.lang.currentData()}")
         QProcess.startDetached(cmd[0], cmd[1:])
         self.status.setText(tr("Starting the game… (the arcade boot takes about a minute)"))

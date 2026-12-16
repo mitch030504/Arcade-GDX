@@ -158,9 +158,10 @@ def read_mark():
 
 
 def is_built():
+    from . import native
     m = read_mark()
     return m.get("build") == BUILD_VERSION and os.path.exists(os.path.join(paths.GAME, paths.GAME_EXE)) \
-        and (paths.WINDOWS or prefix_ready())
+        and (paths.WINDOWS or native.enabled() or prefix_ready())
 
 
 # ------------------------------------------------------------------ English translation (fan mod)
@@ -325,8 +326,14 @@ def same_file(a, b):
         return fa.read() == fb.read()
 
 
-def install_loader():
-    for n in ("bngrw.dll", "mkdxinput.exe"):
+def install_loader(with_hook=True):
+    """Install the loader files (Wine lane) and always keep mkdxhook.ini current.
+
+    The native backend runs the Linux runtime, which does not load
+    ``bngrw.dll``/``mkdxinput.exe``; it still reads the same settings file, so
+    the INI merge below runs in both backends."""
+    hook_files = ("bngrw.dll", "mkdxinput.exe") if with_hook else ()
+    for n in hook_files:
         src = paths.hook_file(n)
         if not os.path.exists(src):
             raise Fail(f"The release is missing hook/{n}. Download Arcade GDX again.")
@@ -348,11 +355,12 @@ def install_loader():
             raise Fail(f"Could not replace {n} in the game folder: the file is in use. Close the game (and "
                        f"mkdxinput.exe in Task Manager) and try again. If it keeps happening, your antivirus may be "
                        f"locking the file: add the Arcade GDX folder to its exclusions.")
-    for n in ("bngrw.dll.old", "mkdxinput.exe.old"):
-        try:
-            os.remove(os.path.join(paths.GAME, n))
-        except OSError:
-            pass
+    if with_hook:
+        for n in ("bngrw.dll.old", "mkdxinput.exe.old"):
+            try:
+                os.remove(os.path.join(paths.GAME, n))
+            except OSError:
+                pass
     default = paths.hook_file("mkdxhook.ini")
     if not os.path.exists(paths.INI):
         shutil.copy2(default, paths.INI)
@@ -488,6 +496,8 @@ def check_windows_runtimes():
 # ------------------------------------------------------------------ the whole step
 def prepare(source, lang="en", force=False, accept_runtimes=False):
     """source None: build again from the game Arcade GDX already keeps (RecompLauncher's keeps_copy)."""
+    from . import native
+    native_mode = native.enabled()
     in_place = not source
     if in_place:
         if not os.path.exists(os.path.join(paths.GAME, paths.GAME_EXE)):
@@ -499,10 +509,10 @@ def prepare(source, lang="en", force=False, accept_runtimes=False):
     mark = read_mark()
     if not force and mark.get("build") == BUILD_VERSION and (in_place or mark.get("source") == source) \
             and mark.get("lang") == lang and is_built():
-        install_loader()                         # a new release may bring a new loader
+        install_loader(with_hook=not native_mode)  # a new release may bring a new loader
         progress(1, "Already built")
         return 0
-    if not paths.WINDOWS and not prefix_ready() and not accept_runtimes:
+    if not paths.WINDOWS and not native_mode and not prefix_ready() and not accept_runtimes:
         raise Fail("The build installs Microsoft's DirectX 9 and Visual C++ 2010 runtimes in the game's own "
                    "Wine prefix, under Microsoft's license. Accept it to go on "
                    "(--accept-microsoft-runtimes, or the tick on the setup screen).")
@@ -536,12 +546,13 @@ def prepare(source, lang="en", force=False, accept_runtimes=False):
         raise Fail(f"{len(bad)} game file(s) are damaged (incomplete download or copy), and the game would crash "
                    f"on its first loading screen: " + ", ".join(bad[:5]) + (" ..." if len(bad) > 5 else "") +
                    ". Get those files again from your dump and build again.")
-    progress(0.46, "Installing the Arcade GDX loader")
-    install_loader()
+    progress(0.46, "Installing the Arcade GDX settings" if native_mode
+             else "Installing the Arcade GDX loader")
+    install_loader(with_hook=not native_mode)
 
     if paths.WINDOWS:
         check_windows_runtimes()
-    else:
+    elif not native_mode:
         setup_prefix(0.47, 0.88)
 
     progress(0.89, "Applying the English translation" if lang == "en" else "Setting the game to Japanese")
