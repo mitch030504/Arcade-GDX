@@ -333,10 +333,17 @@ class SeatAgentTests(unittest.TestCase):
                         a.heartbeat()
                         time.sleep(0.05)
             self.assertEqual({a.room_id for a in agents}, {agents[0].room_id})
-            self.assertEqual([a.slot for a in agents], [0, 1, 2, 3])
+            # The four queue requests raced: the authority seats peers in
+            # arrival order, so creation order is not slot order.  The room
+            # must still hold exactly seats 0..3 and each agent's own view
+            # must agree with the seat table.
+            self.assertEqual(sorted(a.slot for a in agents), [0, 1, 2, 3])
+            agents.sort(key=lambda a: a.slot)
             self.assertEqual({a.group for a in agents}, {agents[0].group})
             self.assertEqual([a.you["virtual_ip"] for a in agents],
                              [world.seat_ip(i) for i in range(4)])
+            for slot, agent in enumerate(agents):
+                self.assertEqual(agent.you["slot"], slot)
             keys = {a.you["relay"]["key"] for a in agents}
             self.assertEqual(len(keys), 1)
 
@@ -375,6 +382,55 @@ class SeatAgentTests(unittest.TestCase):
             reply = agents[0].heartbeat()
             self.assertEqual(reply["room"]["room_id"], agents[0].room_id)
             self.assertEqual(len(reply["room"]["members"]), 4)
+        finally:
+            for a in agents:
+                a.leave()
+                a.close()
+            svc.stop()
+
+    def test_slots_follow_queue_arrival_order_not_creation_order(self):
+        """Slots are seats handed out in queue order; re-queue keeps them.
+
+        Controlled arrivals (one queue call at a time, in an order that is
+        not creation order) pin the policy without depending on thread
+        scheduling: the first peer to queue is seat 0, and so on.
+        """
+        base = world.WorldConfig(
+            enabled=True, service="1", host="127.0.0.1", bind="127.0.0.1",
+            control_port=0, relay_port=0)
+        svc = world.WorldService(base)
+        ep = svc.start()
+        agents = []
+        try:
+            for i in range(4):
+                cfg = world.WorldConfig(
+                    enabled=True, service="0", host="127.0.0.1",
+                    control_port=ep["control_port"],
+                    relay_port=ep["relay_port"], peer_seed=f"order-{i}",
+                    capacity=4, display_name=f"O{i}", queue_timeout=5)
+                agent = world.SeatAgent(cfg)
+                agent.register()
+                agents.append(agent)
+            arrival = [agents[3], agents[1], agents[0], agents[2]]
+            for agent in arrival:
+                agent.queue()
+            for agent in agents:
+                deadline = time.monotonic() + 3
+                while (time.monotonic() < deadline
+                       and not agent.you.get("room_id")):
+                    agent.heartbeat()
+                    time.sleep(0.02)
+            self.assertEqual([a.slot for a in arrival], [0, 1, 2, 3])
+            self.assertEqual([a.slot for a in agents], [2, 1, 3, 0])
+            self.assertEqual([a.you["virtual_ip"] for a in arrival],
+                             [world.seat_ip(i) for i in range(4)])
+            # Queueing and heartbeating again is idempotent: a seat never
+            # moves once the room exists (rejoin also asks for its old slot).
+            for agent in agents:
+                agent.queue()
+                agent.heartbeat()
+            self.assertEqual([a.slot for a in arrival], [0, 1, 2, 3])
+            self.assertEqual(len({a.you["virtual_ip"] for a in agents}), 4)
         finally:
             for a in agents:
                 a.leave()
@@ -1057,6 +1113,8 @@ class NetnsMeshTests(unittest.TestCase):
                     while time.monotonic() < deadline and not a.you.get("room_id"):
                         a.heartbeat()
                         time.sleep(0.05)
+            # Queue calls raced: slots follow arrival order, not creation
+            # order, so drive the mesh in seat order.
             self.assertEqual(sorted(a.slot for a in agents), [0, 1, 2, 3])
             agents.sort(key=lambda a: a.slot)
             for i, agent in enumerate(agents):
