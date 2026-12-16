@@ -1000,6 +1000,12 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
             event.accept()
 
         def keyReleaseEvent(self, event):  # noqa: N802 - Qt override name
+            # X11 auto-repeat sends release+press pairs while a key is held;
+            # treating the synthetic release as a real one drops a held PTT
+            # ~660 ms in (live 2-seat proof).  Only a real release ends it.
+            if event.isAutoRepeat():
+                event.accept()
+                return
             token = _qt_key_token(event)
             if token:
                 core.key_release(token)
