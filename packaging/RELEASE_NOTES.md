@@ -21,6 +21,22 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   `[Options] PromoItems = 0` only codes actually shown to the camera unlock; the default remains
   all promo items unlocked. Host tests: `hook/test/qr_test.c` (723 checks).
 
+### Local account identity, OnlineName and rank plate (next release, fork)
+- **OnlineName per card**: set it in **Controls & Banapass → Banapass** or with
+  `run.py identity set-online-name`; it is distinct from the card label and the in-game player
+  name (resolution: explicit OnlineName → in-game name → card label → `PLAYER`) and is used as
+  the world seat display name when `[Network] WorldName` is empty.
+- **Rank plate surface**: an independent Rookie→Legend ladder derived from local
+  races/wins/bonus counters (`run.py identity result/show/plates`), shown in the Banapass tab.
+  The beat is a launcher surface only; the guest HUD is unchanged.
+- **Account-backed card saving (local store)**: the identity (`acct_…` id, OnlineName, counters,
+  card-save revision/hash of the last guest save) lives on the card JSON file, so the existing
+  Export/Import moves account + progress across machines together. An optional
+  `[Account] ServiceUrl` (default empty = local only, no network) can bind the card to an
+  independent `/mkdx/v1` identity service you run yourself; the token is stored separately
+  (`<data>/identity.token.json`, 0600), never in a card. Not TeknoParrot accounts/Card Saving
+  Online and no TP interop. Host tests: `tests/test_identity.py`.
+
 ### Online matching (next release, fork, experimental)
 - **Independent world matchmaking (2 or 4 players)**: enable **Controls & Banapass → Options →
   Partidas online** (`[Options] OnlineMatching = 1`) or `[Network] WorldService = 0` with a

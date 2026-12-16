@@ -11,6 +11,9 @@
 Internal: server, popup card|pause, english apply|revert|status.
 Test Mode record: testmode list|verify|backup|edit (operator settings, see agdx/testmode.py).
 Online matching: online serve|status|doctor (world authority/relay, see agdx/world.py).
+Local account identity (OnlineName, rank plate, card-save revision):
+identity show|bind|set-online-name|result|card-save|plates|login|create|
+remote-show|remote-card (see agdx/identity.py).
 """
 import os
 import sys
@@ -101,6 +104,9 @@ def main(argv=None):
     if sub == "online":
         from . import world
         return world.main(argv[1:]) or 0
+    if sub == "identity":
+        from . import identity
+        return identity.main(argv[1:]) or 0
     if sub == "_world_seat":
         from . import world
         return world.seat_child_main(argv[1:]) or 0

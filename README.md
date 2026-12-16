@@ -221,6 +221,41 @@ loader only hooks when the value differs from 1360x768.
 - Deleted cards go to `cards/lixeira/` (trash); quitting from the pause window keeps the last
   20 backups in `cards/backup/`.
 
+### Local account identity, OnlineName and rank plate
+
+Each card can carry a **local account identity** (in the card file itself, key `identity`), with:
+
+- **OnlineName** — the name shown for online matches (used as the world seat display name when
+  `[Network] WorldName` is empty). It is separate from the card label (only for telling cards
+  apart) and from the in-game player name (chosen in the game's name entry). Shown name resolution:
+  explicit OnlineName → in-game player name → card label → `PLAYER`. Set it in
+  **Controls & Banapass → Banapass** (the *Nome online* field) or with
+  `run.py identity set-online-name --access <code> --name <name>` (empty clears it).
+- **Rank plate** — an independent six-step ladder (Rookie → Legend) shown in the Banapass tab and
+  by `run.py identity show --access <code>`. Points are `coins + 25·races + 50·wins + bonus`
+  from counters this store owns (see `run.py identity result --position 1..8`); the plate is a
+  launcher surface — the game itself does not show it.
+- **Card-save revision** — the local server stamps a revision + hash of the saved progress view
+  whenever the game saves (`/player/saveData`); replaying the identical payload does not advance
+  it. Because the identity lives on the card file, **Export/Import carries account + progress to
+  another machine** together, with no server involved.
+
+Optional and off by default: point `[Account] ServiceUrl` in `mkdxhook.ini` (or `--service`) at an
+independent `/mkdx/v1` identity service you run yourself (for example the main project's
+`services/mkdx_auth`) and use `run.py identity login|create|remote-show|remote-card` to bind the
+card to a server account. The token is kept in `<data>/identity.token.json` (mode 0600), never in
+a card file, so exported cards carry no credential. This is **not** a TeknoParrot account or
+Card Saving Online, and there is no TeknoParrot interop; with `ServiceUrl` empty nothing leaves
+the machine. Details and limits: `agdx/identity.py`.
+
+```sh
+python3 run.py identity show --active
+python3 run.py identity set-online-name --access 30764352518498791337 --name MARIO-ON
+python3 run.py identity result --access 30764352518498791337 --position 1
+python3 run.py identity card-save --access 30764352518498791337
+python3 run.py identity plates
+```
+
 ## Online matching (world, 2 or 4 players)
 
 The fork has an optional independent online plane for 4-player (or 2-player)

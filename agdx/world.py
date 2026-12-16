@@ -50,7 +50,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from . import paths
+from . import identity as _identity, paths
 
 from .world_gn import (
     GnClient,
@@ -194,6 +194,11 @@ def read_config(ini_path: str | None = None) -> WorldConfig:
     region = str(cp.get("Network", "WorldRegion", fallback="")).strip()
     peer_seed = str(cp.get("Network", "WorldPeerSeed", fallback="")).strip()
     display_name = str(cp.get("Network", "WorldName", fallback="")).strip()
+    if not display_name:
+        # OnlineName of the active card (explicit identity name, else the
+        # in-game player name on that card); empty when no such card exists.
+        display_name = _identity.online_name_for_access(
+            str(cp.get("Card", "AccessCode", fallback="")).strip())
     if not display_name:
         display_name = str(cp.get("Card", "Name", fallback="")).strip()
     if not display_name:

@@ -57,6 +57,10 @@ DATA = _data()
 GAME = os.environ.get("MKDX_GAME") or os.path.join(DATA, "game")
 INI = os.path.join(GAME, "mkdxhook.ini")
 CARDS = os.path.join(DATA, "cards")
+# Opt-in account-service bearer token (agdx/identity.py). Machine-local
+# credential: never copied into a card file, never carried over by
+# carry_over() (re-login after switching data folders).
+IDENTITY_TOKEN = os.path.join(DATA, "identity.token.json")
 SERVER_LOG = os.path.join(DATA, "server.log")
 SETTINGS = os.path.join(DATA, "arcadegdx.ini")
 PFX = os.path.join(DATA, "pfx")

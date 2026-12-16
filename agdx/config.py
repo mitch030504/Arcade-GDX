@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QRadioButton, QScrollArea, QSlider, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
                                QWidget, QButtonGroup, QSizePolicy)
 
-from . import paths, plat, resolution
+from . import identity as idmod, paths, plat, resolution
 from .i18n import tx
 
 HOME = os.path.expanduser("~")
@@ -547,11 +547,21 @@ class BanapassTab(QWidget):
         self.f = {}
         for i, (k, t) in enumerate((("name", "Nome do cartão"), ("player", "Jogador no jogo"), ("amid", "AMID"),
                                     ("access", "Código de acesso"), ("chip", "Chip ID"), ("created", "Criado em"),
-                                    ("used", "Último uso"), ("save", "Progresso salvo"))):
+                                    ("used", "Último uso"), ("save", "Progresso salvo"),
+                                    ("online", "Nome online"), ("plate", "Placa de rank"),
+                                    ("account", "Conta local"))):
             dl.addWidget(QLabel(tx(t) + ":"), i, 0)
             l = QLabel("—"); l.setTextInteractionFlags(Qt.TextSelectableByMouse); l.setWordWrap(True)
             dl.addWidget(l, i, 1); self.f[k] = l
         right.addWidget(det)
+        onrow = QHBoxLayout()
+        self.online_edit = QLineEdit()
+        self.online_edit.setPlaceholderText(tx("Nome online (partidas online; vazio = nome do jogador)"))
+        self.online_edit.setMaxLength(32)
+        b_on = QPushButton(tx("Definir nome online")); b_on.clicked.connect(self.set_online_name)
+        onrow.addWidget(self.online_edit, 1); onrow.addWidget(b_on)
+        right.addLayout(onrow)
+        self._online_for = None
         act = QHBoxLayout()
         self.b_use = QPushButton("✔ " + tx("Usar este cartão")); self.b_use.clicked.connect(self.activate)
         self.b_insert = QPushButton("💳 " + tx("Encostar cartão no leitor")); self.b_insert.clicked.connect(self.insert)
@@ -594,7 +604,7 @@ class BanapassTab(QWidget):
         sel = 0
         for i, c in enumerate(self.cards):
             star = "★ " if c["access_code"] == act else "   "
-            pl = c.get("player_name") or tx("sem jogador ainda")
+            pl = idmod.online_name_or_player(c) or tx("sem jogador ainda")
             it = QListWidgetItem(f"{star}{c.get('name', tx('Cartão'))}  —  {pl}")
             if c["access_code"] == act:
                 f = it.font(); f.setBold(True); it.setFont(f)
@@ -614,6 +624,7 @@ class BanapassTab(QWidget):
         c = self.cards[r] if 0 <= r < len(self.cards) else None
         if not c:
             for l in self.f.values(): l.setText("—")
+            self.f["plate"].setStyleSheet("")
             return
         d = c.get("data", {})
         self.f["name"].setText(c.get("name", ""))
@@ -624,6 +635,31 @@ class BanapassTab(QWidget):
         self.f["created"].setText(fmt_time(c.get("created")))
         self.f["used"].setText(fmt_time(c.get("last_used")))
         self.f["save"].setText(tx("sim") + " (" + fmt_time(d.get("player_save_time")) + ")" if d.get("player_save") else tx("ainda não"))
+        r = idmod.resolve(c)
+        hint = {"player": tx("nome no jogo"), "card": tx("nome do cartão")}.get(r["online_name_source"], "")
+        self.f["online"].setText(r["online_name"] + (f" ({hint})" if hint else ""))
+        self.f["plate"].setText(f"{r['plate_label']} · {r['rank_name']} · {r['rank_points']} pts"
+                                f" · save rev {r['card_save']['revision']}")
+        self.f["plate"].setStyleSheet(
+            f"background:{r['plate_accent']};color:#111111;padding:4px;border-radius:4px;font-weight:700;")
+        self.f["account"].setText(r["account_id"] or "—")
+        if self._online_for != c["access_code"]:
+            # Só troca o campo ao trocar de cartão (não apagar o que está sendo digitado).
+            self._online_for = c["access_code"]
+            self.online_edit.setText(r["online_name"] if r["online_name_source"] == "explicit" else "")
+
+    def set_online_name(self):
+        c = self.sel()
+        if not c: return
+        fresh = next((x for x in load_cards() if x["access_code"] == c["access_code"]), c)
+        try:
+            r = idmod.set_online_name(fresh, self.online_edit.text())
+        except idmod.IdentityError as e:
+            QMessageBox.warning(self, tx("Nome online"), str(e)); return
+        write_card(fresh)
+        self.reload(keep=c["access_code"])
+        name = r["online_name"]
+        self.win.status.setText("✔ " + tx("Nome online definido: {name}", name=name))
 
     def set_active(self, c, quiet=False):
         cfg = self.win.cfg

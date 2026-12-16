@@ -8,7 +8,7 @@ ficam em recompdata/cards/<codigo>.json (criados/gerenciados pelo configurador).
 import json, os, re, sys, time, threading, argparse, subprocess, configparser, shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import paths, plat
+from . import identity as idmod, paths, plat
 
 BASE = paths.DATA
 CARDS = paths.CARDS
@@ -137,6 +137,9 @@ def h_save_player(path, req):
     c["player_name_raw"] = req[6] if len(req) > 6 else ""
     c["player_name"] = sjis_name(c["player_name_raw"])
     c["save_player_req"] = req
+    # Conta local do cartão (OnlineName/rank): criada na 1ª vez; renomear o
+    # jogador no jogo não apaga um OnlineName explícito (agdx/identity.py).
+    idmod.note_player_registered(c)
     save_card(c)
     log(f"jogador cadastrado: {c['player_name']} AMID {c['amid']} no cartao {c['access_code']}")
     return amid_info(c)
@@ -152,6 +155,10 @@ def h_store(key):
                 keep_name_and_records(c, c.get("data", {}).get("player_save"), req)
             c.setdefault("data", {})[key] = req
             c["data"][key + "_time"] = int(time.time())
+            if key == "player_save":
+                # Revisão/hash do save da conta: payload novo avança a
+                # revisão uma vez; repetição idêntica não avança.
+                idmod.stamp_save(c)
             save_card(c)
         return [0]
     return h

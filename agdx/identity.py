@@ -1,0 +1,968 @@
+#!/usr/bin/env python3
+"""Local account identity, OnlineName and rank plate for Arcade GDX (C3/C4/E8).
+
+This is the fork's independent identity plane. It is **not** a TeknoParrot
+account, not TP Card Saving Online and not Namco All.Net/AMAuthd: there is no
+TeknoParrot interoperability claim and no network use unless the user opts in
+by configuring an account service (see below).
+
+Where things live
+-----------------
+* The identity lives **on the card document itself**, in an ``identity``
+  sub-object of ``recompdata/cards/<access_code>.json`` (schema
+  ``arcadegdx-identity/1``). Fork cards are JSON files served by the local
+  server in ``agdx/server.py`` (there is no MKBP image in the fork), so putting
+  the identity on the card means the existing export/import/backup/carry-over
+  paths already move identity + progress together to another machine. That is
+  the local profile store behind C3 (account-backed card saving across
+  machines) for the fork's card format.
+* ``OnlineName`` (C4) is the explicit ``identity.online_name`` field. It is
+  distinct from the card label (``name``, only for telling cards apart in the
+  configurator) and from the in-game player name (``player_name``, chosen in
+  the game's own name entry). Resolution order for the shown online name:
+  explicit OnlineName -> in-game player name -> card label -> ``PLAYER``.
+  An in-game rename therefore updates the shown name until an explicit
+  OnlineName is set, and never overwrites an explicit OnlineName.
+* Rank and rank plate (E8) are derived from data this store owns, with the
+  same independent ladder the main project uses (our thresholds/design, not
+  TeknoParrot or Namco values)::
+
+      points = coins + 25*races + 50*wins + bonus_points
+
+  ``coins`` stays 0 for a purely local card in the fork (the fork server does
+  not extract a coin field from the guest save; it is only adopted from a
+  remote identity). ``record_result`` applies the same local merit rule as
+  the main project (first place 12, then 2 less per place). The plate surface
+  is the configurator's Banapass tab plus ``identity show`` JSON; the guest
+  renders its own HUD from its profile, so **no guest-visible rank plate is
+  claimed** and no guest field/route is added.
+* Card-save revision (C3): ``identity.card_save`` records a revision and a
+  SHA-256 over the saved-progress view of the card (access/chip/AMID/player
+  name/data payload, timestamps excluded). A changed ``/player/saveData``
+  payload bumps the revision exactly once; replaying the identical payload
+  does not (the same idempotency shape as the main project's account plane).
+
+Optional account service
+------------------------
+With ``[Account] ServiceUrl`` in ``mkdxhook.ini`` (or ``--service``) set by
+the user, the ``login``/``create``/``remote-show``/``remote-card`` commands
+talk to an independent ``/mkdx/v1`` identity service (the main project's
+``services/mkdx_auth`` implements that contract). The bearer token is stored
+in ``<data>/identity.token.json`` (mode 0600) and **never** in a card file, so
+an exported card carries no credential. The main service's MKBP card-image
+endpoint is not used: fork cards are JSON documents, not MKBP images, and
+storing them server-side is not claimed.
+
+CLI (``run.py identity ...``, prints JSON)::
+
+    identity show          --access CODE [--active]
+    identity bind          --access CODE [--online-name NAME] [--account-id ID]
+    identity set-online-name --access CODE --name NAME     (empty clears)
+    identity result        --access CODE --position 1..8
+    identity card-save     --access CODE
+    identity plates        [--service URL]
+    identity login         --service URL (--name NAME | --account ID) [--pin PIN] [--access CODE]
+    identity create        --service URL --name NAME [--pin PIN] [--access CODE]
+    identity remote-show   [--access CODE] [--apply]
+    identity remote-card   --service URL --chip HEX [--access-code DIGITS]
+
+Exit codes: 0 ok, 3 remote service error, 4 local/validation error.
+"""
+from __future__ import annotations
+
+import argparse
+import configparser
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from . import paths
+
+SCHEMA = "arcadegdx-identity/1"
+PLATE_FAMILY = "independent-rank-plate"
+MAX_ONLINE_NAME = 32
+
+# Our own ladder, shared with the main project for consistency. Thresholds
+# are rank points; labels/accents are this project's design.
+RANK_LADDER: tuple[tuple[str, str, int], ...] = (
+    ("rookie", "Rookie", 0),
+    ("bronze", "Bronze", 100),
+    ("silver", "Silver", 500),
+    ("gold", "Gold", 1500),
+    ("platinum", "Platinum", 4000),
+    ("legend", "Legend", 10000),
+)
+RANK_PLATES: tuple[dict[str, Any], ...] = (
+    {"plate_id": "plate-rookie", "rank_id": "rookie",
+     "label": "RANK PLATE - ROOKIE", "accent": "#8b8b8b", "min_points": 0},
+    {"plate_id": "plate-bronze", "rank_id": "bronze",
+     "label": "RANK PLATE - BRONZE", "accent": "#b06b3c", "min_points": 100},
+    {"plate_id": "plate-silver", "rank_id": "silver",
+     "label": "RANK PLATE - SILVER", "accent": "#b9c2cc", "min_points": 500},
+    {"plate_id": "plate-gold", "rank_id": "gold",
+     "label": "RANK PLATE - GOLD", "accent": "#d9a928", "min_points": 1500},
+    {"plate_id": "plate-platinum", "rank_id": "platinum",
+     "label": "RANK PLATE - PLATINUM", "accent": "#6fd3d9", "min_points": 4000},
+    {"plate_id": "plate-legend", "rank_id": "legend",
+     "label": "RANK PLATE - LEGEND", "accent": "#d96fd3", "min_points": 10000},
+)
+
+
+class IdentityError(ValueError):
+    """A local identity/card document cannot be used safely."""
+
+
+class RemoteError(Exception):
+    """The configured account service answered with an error (or none did)."""
+
+    def __init__(self, status: int, payload: Any):
+        super().__init__(str(payload))
+        self.status = status
+        self.payload = payload
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+
+def _int(value: Any, default: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return default
+    return value
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+def plates() -> list[dict[str, Any]]:
+    return [dict(p) for p in RANK_PLATES]
+
+
+def rank_for(points: int) -> tuple[str, str, int]:
+    rank = RANK_LADDER[0]
+    for entry in RANK_LADDER:
+        if int(points) >= entry[2]:
+            rank = entry
+        else:
+            break
+    return rank
+
+
+def next_rank(points: int) -> Optional[tuple[str, str, int]]:
+    for entry in RANK_LADDER:
+        if int(points) < entry[2]:
+            return entry
+    return None
+
+
+def plate_for(rank_id: str) -> dict[str, Any]:
+    for plate in RANK_PLATES:
+        if plate["rank_id"] == rank_id:
+            return dict(plate)
+    return dict(RANK_PLATES[0])
+
+
+def normalize_online_name(value: Any) -> str:
+    """Validate an OnlineName. ``""`` clears the explicit name (fallback)."""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise IdentityError("online name must be text")
+    text = value.strip()
+    if len(text) > MAX_ONLINE_NAME:
+        raise IdentityError(
+            f"online name must be at most {MAX_ONLINE_NAME} characters")
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        raise IdentityError("online name must not contain control characters")
+    return text
+
+
+def _stored(card: dict[str, Any]) -> dict[str, Any]:
+    stored = card.get("identity")
+    return stored if isinstance(stored, dict) else {}
+
+
+def _save_view(card: dict[str, Any]) -> dict[str, Any]:
+    """The saved-progress view hashed for card-save revisions.
+
+    Timestamps (``*_time`` keys the fork server stamps on ``data``) are
+    excluded so replaying the identical guest payload is idempotent, while
+    any payload change changes the hash.
+    """
+    data = card.get("data") if isinstance(card.get("data"), dict) else {}
+    return {
+        "access_code": str(card.get("access_code", "")),
+        "chip_id": str(card.get("chip_id", "")),
+        "amid": _int(card.get("amid"), 0),
+        "player_name": str(card.get("player_name", "")),
+        "data": {k: v for k, v in data.items() if not str(k).endswith("_time")},
+    }
+
+
+def card_save_sha256(card: dict[str, Any]) -> str:
+    canonical = json.dumps(_save_view(card), sort_keys=True,
+                           separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _new_account_id() -> str:
+    return "acct_" + secrets.token_hex(8)
+
+
+# ---------------------------------------------------------------------------
+# identity document on a card
+# ---------------------------------------------------------------------------
+
+def ensure_identity(card: dict[str, Any], *, now: Optional[int] = None) -> dict[str, Any]:
+    """Return the card's identity sub-document, creating it when absent.
+
+    Creation is local and synthetic only (a generated account id); it uses no
+    network and stores no credential.
+    """
+    ts = _now() if now is None else int(now)
+    stored = card.get("identity")
+    if not isinstance(stored, dict):
+        stored = {
+            "schema": SCHEMA,
+            "account_id": _new_account_id(),
+            "online_name": "",
+            "races": 0,
+            "wins": 0,
+            "bonus_points": 0,
+            "coins": 0,
+            "bound_access_code": str(card.get("access_code", "")),
+            "bound_chip_id": str(card.get("chip_id", "")),
+            "created_at": ts,
+            "updated_at": ts,
+            "card_save": {
+                "revision": 0,
+                "save_sha256": card_save_sha256(card),
+                "updated_at": ts,
+            },
+            "synthetic": True,
+            "compatibility": "none",
+        }
+        card["identity"] = stored
+    return stored
+
+
+def _online_source(card: dict[str, Any], stored: dict[str, Any]) -> tuple[str, str]:
+    explicit = str(stored.get("online_name") or "").strip()
+    if explicit:
+        return explicit[:MAX_ONLINE_NAME], "explicit"
+    player = str(card.get("player_name") or "").strip()
+    if player:
+        return player[:MAX_ONLINE_NAME], "player"
+    label = str(card.get("name") or "").strip()
+    if label:
+        return label[:MAX_ONLINE_NAME], "card"
+    return "PLAYER", "default"
+
+
+def online_name_or_player(card: dict[str, Any]) -> str:
+    """Explicit OnlineName or in-game player name, else ``""`` (picker/GUI)."""
+    stored = _stored(card)
+    explicit = str(stored.get("online_name") or "").strip()
+    if explicit:
+        return explicit
+    return str(card.get("player_name") or "").strip()
+
+
+def resolve(card: dict[str, Any]) -> dict[str, Any]:
+    """Resolve name/rank/plate for a card document. Does not mutate it."""
+    stored = _stored(card)
+    online, source = _online_source(card, stored)
+    coins = max(0, _int(stored.get("coins"), 0))
+    races = max(0, _int(stored.get("races"), 0))
+    wins = max(0, _int(stored.get("wins"), 0))
+    bonus = _int(stored.get("bonus_points"), 0)
+    remote_points = stored.get("remote_rank_points")
+    if isinstance(remote_points, int) and not isinstance(remote_points, bool):
+        points = max(0, remote_points)
+        points_source = "remote"
+    else:
+        points = max(0, coins + 25 * races + 50 * wins + bonus)
+        points_source = "local"
+    rank_id, rank_name, rank_min = rank_for(points)
+    plate = plate_for(rank_id)
+    nxt = next_rank(points)
+    save = stored.get("card_save") if isinstance(stored.get("card_save"), dict) else {}
+    return {
+        "schema": SCHEMA,
+        "account_id": str(stored.get("account_id") or ""),
+        "online_name": online,
+        "online_name_source": source,
+        "name": str(card.get("player_name") or online),
+        "player_name": str(card.get("player_name") or ""),
+        "display_name": online,
+        "rank_id": rank_id,
+        "rank_name": rank_name,
+        "rank_points": points,
+        "rank_points_source": points_source,
+        "rank_min_points": rank_min,
+        "next_rank_id": nxt[0] if nxt is not None else None,
+        "next_rank_points": nxt[2] if nxt is not None else None,
+        "races": races,
+        "wins": wins,
+        "coins": coins,
+        "bonus_points": bonus,
+        "points_breakdown": {
+            "coins": coins,
+            "races_points": 25 * races,
+            "wins_points": 50 * wins,
+            "bonus_points": bonus,
+        },
+        "plate_id": plate["plate_id"],
+        "plate_label": plate["label"],
+        "plate_accent": plate["accent"],
+        "plate_family": PLATE_FAMILY,
+        "amid": _int(card.get("amid"), 0),
+        "remote_amid": _int(stored.get("remote_amid"), 0) or None,
+        "access_code": str(card.get("access_code", "")),
+        "card_uid": str(card.get("chip_id", "")),
+        "service": str(stored.get("service") or ""),
+        "card_save": {
+            "revision": _int(save.get("revision"), 0),
+            "save_sha256": str(save.get("save_sha256") or ""),
+            "current_save_sha256": card_save_sha256(card),
+            "updated_at": _int(save.get("updated_at"), 0) or None,
+        },
+        "synthetic": True,
+        "compatibility": "none",
+    }
+
+
+def bind_card(card: dict[str, Any], *, account_id: str = "",
+              online_name: Optional[str] = None, now: Optional[int] = None) -> dict[str, Any]:
+    """Bind this exact card (access code + chip id) to an account id.
+
+    Refuses when the card was already bound to a different access code/chip
+    (the main project's bind-profile mismatch rule). Setting ``account_id``
+    to a remote account id rebinds the local identity to that account.
+    """
+    ts = _now() if now is None else int(now)
+    stored = ensure_identity(card, now=ts)
+    access = str(card.get("access_code", ""))
+    chip = str(card.get("chip_id", ""))
+    bound_access = str(stored.get("bound_access_code") or "")
+    bound_chip = str(stored.get("bound_chip_id") or "")
+    if bound_access and access and bound_access != access:
+        raise IdentityError(
+            "identity is bound to access code %s, not %s"
+            % (bound_access, access))
+    if bound_chip and chip and bound_chip.upper() != chip.upper():
+        raise IdentityError("identity is bound to a different chip id")
+    stored["bound_access_code"] = access
+    stored["bound_chip_id"] = chip
+    if account_id:
+        stored["account_id"] = str(account_id).strip()
+    if online_name is not None:
+        stored["online_name"] = normalize_online_name(online_name)
+    stored["updated_at"] = ts
+    return resolve(card)
+
+
+def set_online_name(card: dict[str, Any], name: Any,
+                    *, now: Optional[int] = None) -> dict[str, Any]:
+    """Set (or clear, with ``""``) the explicit OnlineName on a card."""
+    stored = ensure_identity(card, now=now)
+    stored["online_name"] = normalize_online_name(name)
+    stored["updated_at"] = _now() if now is None else int(now)
+    return resolve(card)
+
+
+def record_result(card: dict[str, Any], position: int, course_id: str = "",
+                  *, now: Optional[int] = None) -> dict[str, Any]:
+    """Record one local race result (same merit rule as the main project)."""
+    if isinstance(position, bool) or not isinstance(position, int):
+        raise IdentityError("position must be an integer 1..8")
+    if not 1 <= position <= 8:
+        raise IdentityError("position must be 1..8")
+    ts = _now() if now is None else int(now)
+    stored = ensure_identity(card, now=ts)
+    merit = max(0, 12 - 2 * (position - 1))
+    stored["races"] = max(0, _int(stored.get("races"), 0)) + 1
+    stored["wins"] = max(0, _int(stored.get("wins"), 0)) + (1 if position == 1 else 0)
+    stored["bonus_points"] = _int(stored.get("bonus_points"), 0) + merit
+    # Local counters are the authority again until the next remote resolve.
+    stored.pop("remote_rank_points", None)
+    stored["updated_at"] = ts
+    return resolve(card)
+
+
+def stamp_save(card: dict[str, Any], *, now: Optional[int] = None) -> bool:
+    """Record the current saved-progress hash/revision on the card identity.
+
+    Returns True when the revision advanced (a changed payload). Replaying
+    the identical payload is idempotent and returns False.
+    """
+    ts = _now() if now is None else int(now)
+    stored = ensure_identity(card, now=ts)
+    save = stored.get("card_save")
+    if not isinstance(save, dict):
+        save = {"revision": 0, "save_sha256": "", "updated_at": ts}
+        stored["card_save"] = save
+        # First sight of this save: baseline it without advancing revision.
+        save["save_sha256"] = card_save_sha256(card)
+        return False
+    current = card_save_sha256(card)
+    recorded = str(save.get("save_sha256") or "")
+    if not recorded:
+        save["save_sha256"] = current
+        save["updated_at"] = ts
+        return False
+    if current == recorded:
+        return False
+    save["revision"] = _int(save.get("revision"), 0) + 1
+    save["save_sha256"] = current
+    save["updated_at"] = ts
+    stored["updated_at"] = ts
+    return True
+
+
+def note_player_registered(card: dict[str, Any],
+                           *, now: Optional[int] = None) -> dict[str, Any]:
+    """Ensure an identity exists when the guest registers a player on a card."""
+    ensure_identity(card, now=now)
+    return resolve(card)
+
+
+def apply_remote_identity(card: dict[str, Any], remote: dict[str, Any],
+                          *, service: str = "",
+                          now: Optional[int] = None) -> dict[str, Any]:
+    """Adopt an identity resolved by the opt-in account service.
+
+    The remote ``display_name`` becomes the explicit OnlineName and the
+    remote rank points become authoritative until the next local result.
+    The fork card's own AMID (the guest-facing authority) is never
+    overwritten; a differing remote AMID is kept as ``remote_amid``.
+    """
+    if not isinstance(remote, dict) or not remote.get("account_id"):
+        raise IdentityError("remote identity has no account_id")
+    ts = _now() if now is None else int(now)
+    stored = ensure_identity(card, now=ts)
+    stored["account_id"] = str(remote["account_id"])
+    name = normalize_online_name(remote.get("display_name") or remote.get("name") or "")
+    if name:
+        stored["online_name"] = name
+    if isinstance(remote.get("races"), int) and not isinstance(remote.get("races"), bool):
+        stored["races"] = max(0, remote["races"])
+    if isinstance(remote.get("wins"), int) and not isinstance(remote.get("wins"), bool):
+        stored["wins"] = max(0, remote["wins"])
+    points = remote.get("rank_points")
+    if isinstance(points, int) and not isinstance(points, bool):
+        stored["remote_rank_points"] = max(0, points)
+    if isinstance(remote.get("coins"), int) and not isinstance(remote.get("coins"), bool):
+        stored["coins"] = max(0, remote["coins"])
+    remote_amid = remote.get("amid")
+    if isinstance(remote_amid, int) and not isinstance(remote_amid, bool) \
+            and remote_amid != _int(card.get("amid"), 0):
+        stored["remote_amid"] = remote_amid
+    if service:
+        stored["service"] = service.rstrip("/")
+    stored["bound_access_code"] = str(card.get("access_code", ""))
+    stored["bound_chip_id"] = str(card.get("chip_id", ""))
+    stored["updated_at"] = ts
+    return resolve(card)
+
+
+# ---------------------------------------------------------------------------
+# card file store (one card document per file, as in agdx/server.py)
+# ---------------------------------------------------------------------------
+
+def card_path(cards_dir: str | Path, access_code: str) -> Path:
+    return Path(cards_dir) / f"{access_code}.json"
+
+
+def load_card(cards_dir: str | Path, access_code: str) -> Optional[dict[str, Any]]:
+    path = card_path(cards_dir, access_code)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            card = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(card, dict) or not card.get("access_code"):
+        return None
+    card["_file"] = str(path)
+    return card
+
+
+def write_card(cards_dir: str | Path, card: dict[str, Any]) -> Path:
+    """Atomically write one card document (identity included, ``_file`` out)."""
+    path = card_path(cards_dir, str(card["access_code"]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    doc = {k: v for k, v in card.items() if k != "_file"}
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
+                               dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(doc, fh, ensure_ascii=False, indent=1)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
+
+
+def online_name_for_access(access_code: str,
+                           cards_dir: Optional[str | Path] = None) -> str:
+    """Resolved OnlineName for the active card, or ``""`` when unknown.
+
+    Used by the world seat display name: WorldName (INI) still wins, then
+    this, then the card label, then the hostname.
+    """
+    access = str(access_code or "").strip()
+    if not access:
+        return ""
+    card = load_card(cards_dir or paths.CARDS, access)
+    if card is None:
+        return ""
+    return resolve(card)["online_name"]
+
+
+def read_ini_value(ini_path: str | Path, section: str, key: str,
+                   default: str = "") -> str:
+    cp = configparser.ConfigParser(interpolation=None, strict=False)
+    cp.optionxform = str
+    try:
+        cp.read(ini_path, encoding="utf-8")
+    except (OSError, configparser.Error, UnicodeDecodeError):
+        return default
+    return str(cp.get(section, key, fallback=default) or "").strip()
+
+
+def read_service_url(ini_path: Optional[str | Path] = None) -> str:
+    """Opt-in account service URL: env wins, then [Account] ServiceUrl."""
+    env = str(os.environ.get("ARCADEGDX_ACCOUNT_SERVICE") or "").strip()
+    if env:
+        return env.rstrip("/")
+    return read_ini_value(ini_path or paths.INI, "Account", "ServiceUrl").rstrip("/")
+
+
+def active_access_code(ini_path: Optional[str | Path] = None) -> str:
+    return read_ini_value(ini_path or paths.INI, "Card", "AccessCode")
+
+
+# ---------------------------------------------------------------------------
+# remote token store (never in a card file; mode 0600)
+# ---------------------------------------------------------------------------
+
+def token_store_path(data_dir: Optional[str | Path] = None) -> Path:
+    if data_dir is None:
+        return Path(paths.IDENTITY_TOKEN)
+    return Path(data_dir) / "identity.token.json"
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp",
+                                dir=str(path.parent))
+    try:
+        if hasattr(os, "fchmod"):   # not available on Windows
+            os.fchmod(fd, mode)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def save_token_store(store_path: str | Path, *, service: str, account_id: str,
+                     token: str, expires_at: int = 0) -> Path:
+    path = Path(store_path)
+    doc = {
+        "schema": "arcadegdx-identity-token/1",
+        "service": str(service).rstrip("/"),
+        "account_id": str(account_id),
+        "token": str(token),
+        "expires_at": int(expires_at or 0),
+    }
+    _atomic_write_bytes(path, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+    return path
+
+
+def load_token_store(store_path: str | Path) -> dict[str, Any]:
+    try:
+        with open(store_path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+# ---------------------------------------------------------------------------
+# opt-in remote identity client (/mkdx/v1 contract of services/mkdx_auth)
+# ---------------------------------------------------------------------------
+
+class RemoteClient:
+    """Minimal client for the independent identity service.
+
+    ``opener`` is injectable for tests; it must behave like
+    ``urllib.request.urlopen`` (return a context manager with ``read()``).
+    """
+
+    def __init__(self, service: str, token: str = "",
+                 opener: Optional[Callable[..., Any]] = None,
+                 timeout: float = 10.0):
+        self.service = str(service or "").rstrip("/")
+        if not self.service:
+            raise RemoteError(0, {"error": "no account service configured "
+                                          "(set [Account] ServiceUrl or --service)"})
+        self.token = str(token or "")
+        self._opener = opener or urllib.request.urlopen
+        self.timeout = timeout
+
+    def request(self, method: str, path: str, body: Any = None,
+                token: Optional[str] = None) -> Any:
+        url = self.service + path
+        data = None
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        use_token = self.token if token is None else token
+        if use_token:
+            headers["Authorization"] = "Bearer " + use_token
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        try:
+            with self._opener(req, timeout=self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            try:
+                raw = exc.read() if hasattr(exc, "read") else b""
+            finally:
+                close = getattr(exc, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception:
+                        pass
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                payload = raw.decode("utf-8", "replace")
+            raise RemoteError(exc.code, payload) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise RemoteError(0, {"error": str(exc)}) from exc
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise RemoteError(0, {"error": f"unparsable service reply: {exc}"}) from exc
+
+    def create_account(self, display_name: str, pin: str = "") -> Any:
+        return self.request("POST", "/mkdx/v1/accounts",
+                            {"display_name": display_name, "pin": pin})
+
+    def login(self, identifier: str, pin: str = "") -> Any:
+        return self.request("POST", "/mkdx/v1/identity/login",
+                            {"account_id": identifier, "pin": pin})
+
+    def identity(self) -> Any:
+        return self.request("GET", "/mkdx/v1/identity")
+
+    def plates(self) -> Any:
+        return self.request("GET", "/mkdx/v1/identity/plates")
+
+    def card_identity(self, chip_id: str, access_code: str = "") -> Any:
+        path = "/mkdx/v1/identity/card?chip_uid=" + urllib.parse.quote(str(chip_id))
+        if access_code:
+            path += "&access_code=" + urllib.parse.quote(str(access_code))
+        return self.request("GET", path)
+
+    def record_result(self, position: int, course_id: str = "") -> Any:
+        return self.request("POST", "/mkdx/v1/identity/result",
+                            {"position": position, "course_id": course_id})
+
+    def bind_card(self, account_id: str, chip_id: str, access_code: str) -> Any:
+        path = "/mkdx/v1/accounts/%s/cards" % urllib.parse.quote(str(account_id))
+        return self.request("POST", path,
+                            {"card_uid": chip_id, "access_code": access_code})
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def _pop_value(argv: list[str], flag: str) -> Optional[str]:
+    for i, a in enumerate(argv):
+        if a == flag and i + 1 < len(argv):
+            value = argv[i + 1]
+            del argv[i:i + 2]
+            return value
+        if a.startswith(flag + "="):
+            value = a.split("=", 1)[1]
+            argv.pop(i)
+            return value
+    return None
+
+
+def _print(payload: Any) -> None:
+    print(json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False))
+
+
+def _load_selected(args: argparse.Namespace, cards_dir: Path,
+                   ini_path: Path) -> dict[str, Any]:
+    access = str(getattr(args, "access", "") or "")
+    if getattr(args, "active", False) or not access:
+        access = active_access_code(ini_path)
+    if not access:
+        raise IdentityError("no card selected (pass --access CODE or --active)")
+    if not re.fullmatch(r"[0-9A-Za-z_-]+", access):
+        raise IdentityError("access code has unsafe characters")
+    card = load_card(cards_dir, access)
+    if card is None:
+        raise IdentityError(f"card {access} not found in {cards_dir}")
+    return card
+
+
+def _service_for(args: argparse.Namespace, ini_path: Path) -> str:
+    return str(getattr(args, "service", "") or read_service_url(ini_path)).rstrip("/")
+
+
+def _login_and_stamp(client: RemoteClient, identifier: str, pin: str,
+                     card: Optional[dict[str, Any]], cards_dir: Path,
+                     store: Path) -> dict[str, Any]:
+    reply = client.login(identifier, pin)
+    if not isinstance(reply, dict) or not reply.get("token"):
+        raise RemoteError(0, {"error": "login reply has no token"})
+    identity = reply.get("identity") or {}
+    save_token_store(store, service=client.service,
+                     account_id=str(identity.get("account_id") or ""),
+                     token=str(reply["token"]),
+                     expires_at=_int(reply.get("expires_at"), 0))
+    out: dict[str, Any] = {"identity": identity,
+                           "expires_at": reply.get("expires_at"),
+                           "token_stored": str(store)}
+    if card is not None:
+        client.token = str(reply["token"])
+        resolved = apply_remote_identity(card, identity, service=client.service)
+        write_card(cards_dir, card)
+        out["card_identity"] = resolved
+        out["access_code"] = str(card.get("access_code", ""))
+    return out
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="agdx identity", description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def card_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--access", default="")
+        sp.add_argument("--active", action="store_true",
+                        help="use the [Card] AccessCode from mkdxhook.ini")
+
+    show = sub.add_parser("show", help="resolve local identity/rank/plate for a card")
+    card_args(show)
+    bind = sub.add_parser("bind", help="bind a card to a local (or remote) account id")
+    card_args(bind)
+    bind.add_argument("--online-name", default=None)
+    bind.add_argument("--account-id", default="")
+    bind.set_defaults(handler=_cmd_bind)
+    setname = sub.add_parser("set-online-name", help="set/clear the explicit OnlineName")
+    card_args(setname)
+    setname.add_argument("--name", required=True)
+    setname.set_defaults(handler=_cmd_set_online_name)
+    result = sub.add_parser("result", help="record a local race result (position 1..8)")
+    card_args(result)
+    result.add_argument("--position", type=int, required=True)
+    result.add_argument("--course", default="")
+    result.set_defaults(handler=_cmd_result)
+    save = sub.add_parser("card-save", help="show local card-save revision/hash state")
+    card_args(save)
+    save.set_defaults(handler=_cmd_card_save)
+    plates_sp = sub.add_parser("plates", help="rank plate catalog (local, or remote with --service)")
+    plates_sp.add_argument("--service", default="")
+    plates_sp.set_defaults(handler=_cmd_plates)
+
+    login = sub.add_parser("login", help="log in to the opt-in account service")
+    card_args(login)
+    login.add_argument("--service", default="")
+    login.add_argument("--name", default="")
+    login.add_argument("--account", default="")
+    login.add_argument("--pin", default="")
+    login.set_defaults(handler=_cmd_login)
+    create = sub.add_parser("create", help="create an account on the opt-in service")
+    card_args(create)
+    create.add_argument("--service", default="")
+    create.add_argument("--name", required=True)
+    create.add_argument("--pin", default="")
+    create.set_defaults(handler=_cmd_create)
+    remote_show = sub.add_parser("remote-show",
+                                 help="resolve identity from the stored token")
+    card_args(remote_show)
+    remote_show.add_argument("--service", default="")
+    remote_show.add_argument("--apply", action="store_true",
+                             help="stamp the resolved identity onto the card")
+    remote_show.set_defaults(handler=_cmd_remote_show)
+    remote_card = sub.add_parser("remote-card",
+                                 help="resolve identity by chip/access on the service")
+    remote_card.add_argument("--service", default="")
+    remote_card.add_argument("--chip", required=True)
+    remote_card.add_argument("--access-code", default="")
+    remote_card.set_defaults(handler=_cmd_remote_card)
+
+    show.set_defaults(handler=_cmd_show)
+    save.set_defaults(handler=_cmd_card_save)
+    return parser
+
+
+def _cmd_show(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    _print(resolve(_load_selected(args, cards_dir, ini_path)))
+    return 0
+
+
+def _cmd_card_save(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    card = _load_selected(args, cards_dir, ini_path)
+    resolved = resolve(card)
+    _print({
+        "access_code": resolved["access_code"],
+        "account_id": resolved["account_id"],
+        "card_save": resolved["card_save"],
+        "in_sync": resolved["card_save"]["save_sha256"]
+                   == resolved["card_save"]["current_save_sha256"],
+        "synthetic": True,
+        "compatibility": "none",
+    })
+    return 0
+
+
+def _cmd_bind(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    card = _load_selected(args, cards_dir, ini_path)
+    resolved = bind_card(card, account_id=args.account_id,
+                         online_name=args.online_name)
+    write_card(cards_dir, card)
+    _print(resolved)
+    return 0
+
+
+def _cmd_set_online_name(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    card = _load_selected(args, cards_dir, ini_path)
+    resolved = set_online_name(card, args.name)
+    write_card(cards_dir, card)
+    _print(resolved)
+    return 0
+
+
+def _cmd_result(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    card = _load_selected(args, cards_dir, ini_path)
+    resolved = record_result(card, args.position, args.course)
+    write_card(cards_dir, card)
+    _print(resolved)
+    return 0
+
+
+def _cmd_plates(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    if service:
+        _print(RemoteClient(service).plates())
+    else:
+        _print({"family": PLATE_FAMILY, "plates": plates(),
+                "synthetic": True, "compatibility": "none"})
+    return 0
+
+
+def _cmd_login(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    identifier = str(args.account or args.name or "").strip()
+    if not identifier:
+        raise IdentityError("login needs --account or --name")
+    card = _load_selected(args, cards_dir, ini_path) \
+        if (args.access or args.active) else None
+    _print(_login_and_stamp(RemoteClient(service), identifier, args.pin,
+                            card, cards_dir, store))
+    return 0
+
+
+def _cmd_create(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    client = RemoteClient(service)
+    created = client.create_account(args.name, args.pin)
+    out: dict[str, Any] = {"account": created}
+    card = _load_selected(args, cards_dir, ini_path) \
+        if (args.access or args.active) else None
+    if card is not None:
+        account_id = str(created.get("account_id") or "") \
+            if isinstance(created, dict) else ""
+        chip = str(card.get("chip_id") or "")
+        access = str(card.get("access_code") or "")
+        if account_id and chip and access:
+            client.bind_card(account_id, chip, access)
+        out["login"] = _login_and_stamp(client, account_id, args.pin,
+                                        card, cards_dir, store)
+    _print(out)
+    return 0
+
+
+def _cmd_remote_show(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    stored = load_token_store(store)
+    service = _service_for(args, ini_path) or str(stored.get("service") or "")
+    client = RemoteClient(service, token=str(stored.get("token") or ""))
+    identity = client.identity()
+    out: dict[str, Any] = {"identity": identity}
+    if args.access or args.active:
+        card = _load_selected(args, cards_dir, ini_path)
+        resolved = apply_remote_identity(card, identity, service=client.service)
+        out["card_identity"] = resolved
+        if args.apply:
+            write_card(cards_dir, card)
+            out["applied"] = True
+    _print(out)
+    return 0
+
+
+def _cmd_remote_card(args, cards_dir: Path, ini_path: Path, store: Path) -> int:
+    service = _service_for(args, ini_path)
+    _print(RemoteClient(service).card_identity(args.chip, args.access_code))
+    return 0
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    data_dir = _pop_value(argv, "--data-dir")
+    ini_opt = _pop_value(argv, "--ini")
+    data = Path(os.path.abspath(os.path.expanduser(data_dir))) \
+        if data_dir else Path(paths.DATA)
+    cards_dir = data / "cards"
+    ini_path = Path(ini_opt) if ini_opt else Path(paths.INI)
+    store = token_store_path(data)
+    args = build_parser().parse_args(argv)
+    try:
+        return int(args.handler(args, cards_dir, ini_path, store))
+    except IdentityError as exc:
+        print(json.dumps({"error": str(exc), "status": "local"},
+                         indent=2, sort_keys=True), file=sys.stderr)
+        return 4
+    except RemoteError as exc:
+        payload = exc.payload
+        print(json.dumps({"error": payload, "status": exc.status},
+                         indent=2, sort_keys=True), file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

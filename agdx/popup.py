@@ -10,6 +10,7 @@ import json, os, sys, time
 if os.name != "nt":
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")  # no X (XWayland) o "sempre no topo" funciona por cima do jogo
 from . import config as cfgmod
+from . import identity as idmod
 from .i18n import tx                        # reaproveita os cartões e o tema do configurador
 from .gamepad import Gamepads
 from PySide6.QtCore import QEvent, Qt, QTimer
@@ -120,7 +121,7 @@ class CardPicker(Popup):
             pass
         self.list.clear(); sel = 0
         for i, c in enumerate(self.cards):
-            pl = c.get("player_name") or tx("jogador novo")
+            pl = idmod.online_name_or_player(c) or tx("jogador novo")
             prog = " · " + tx("progresso salvo") if c.get("data", {}).get("player_save") else ""
             it = QListWidgetItem(f"{'★ ' if c['access_code'] == active else ''}{c.get('name', tx('Cartão'))}  —  {pl}{prog}")
             self.list.addItem(it)
