@@ -36,6 +36,16 @@ Where things live
   is the configurator's Banapass tab plus ``identity show`` JSON; the guest
   renders its own HUD from its profile, so **no guest-visible rank plate is
   claimed** and no guest field/route is added.
+* Guest-visible name (C4): ``/player/getData`` row32[0] is the guest's own
+  player-name slot. When an explicit OnlineName is set, the fork server
+  serves it there so the game's HUD, name entry and card profile show it
+  without patching the guest. The in-game name stays untouched on the card.
+* Race results (E8): ``/player/saveData`` carries the per-class records
+  ``[class, races, wins, losses, streak]``. The server diffs them against the
+  previous save of the same card and advances ``races``/``wins``/merit from
+  validated increases; a position is not carried, so merit is added only for
+  wins. Coin slots are not extracted: which row slot is the displayed coin is
+  still open (``docs/plans/re/card-progression.md`` U4).
 * Card-save revision (C3): ``identity.card_save`` records a revision and a
   SHA-256 over the saved-progress view of the card (access/chip/AMID/player
   name/data payload, timestamps excluded). A changed ``/player/saveData``
@@ -436,6 +446,130 @@ def note_player_registered(card: dict[str, Any],
     """Ensure an identity exists when the guest registers a player on a card."""
     ensure_identity(card, now=now)
     return resolve(card)
+
+
+# ---------------------------------------------------------------------------
+# guest surfaces (what the Banapass/profile path can carry back to the game)
+# ---------------------------------------------------------------------------
+
+# /player/getData row32 is the guest's own player tuple.  Index 0 is the
+# player name (string): L_00707CA0 serializes it first and L_0070CFD0 unpacks
+# it first, and the live row starts with the name ("PLAYER").  Serving an
+# explicit OnlineName there is the one guest-visible identity field that needs
+# no guest patch.  Rank is NOT a row field: the guest recomputes it from the
+# per-class counters it loads from the profile, so it cannot be set by naming
+# a row slot.
+GUEST_NAME_INDEX = 0
+
+# /player/saveData[5][0] is the per-class record list
+# [class, races, wins, losses, streak] (docs/plans/re/progression-economy.md).
+# Results are only counted from validated records and only as deltas between
+# two saves of the same card.
+GUEST_CLASS_RECORD_LIST = 0
+GUEST_CLASS_MAX = 13
+GUEST_RESULT_LEDGER_MAX = 20
+
+
+def explicit_online_name(card: dict[str, Any]) -> str:
+    """The user-set OnlineName, or ``""`` (no fallback to the in-game name)."""
+    stored = _stored(card)
+    return str(stored.get("online_name") or "").strip()[:MAX_ONLINE_NAME]
+
+
+def guest_name_override(card: dict[str, Any]) -> str:
+    """Name to serve in the guest's row32[0], or ``""`` to keep the guest's."""
+    return explicit_online_name(card)
+
+
+def _class_records(save: Any) -> dict[int, tuple[int, int, int, int]]:
+    """Validated ``{class: (races, wins, losses, streak)}`` from a save body.
+
+    A record is accepted only when it matches the documented per-class layout:
+    five integers, class 0..13, non-negative counters and ``wins <= races``
+    (a race is counted before a win).  Malformed or duplicated records are
+    ignored rather than guessed at.
+    """
+    out: dict[int, tuple[int, int, int, int]] = {}
+    try:
+        entries = save[5][GUEST_CLASS_RECORD_LIST]
+    except (TypeError, IndexError, KeyError):
+        return out
+    if not isinstance(entries, list):
+        return out
+    for entry in entries:
+        if not isinstance(entry, list) or len(entry) < 5:
+            continue
+        vals = entry[:5]
+        if any(isinstance(v, bool) or not isinstance(v, int) for v in vals):
+            continue
+        cls, races, wins, losses, streak = vals
+        if not 0 <= cls <= GUEST_CLASS_MAX:
+            continue
+        if min(races, wins, losses, streak) < 0:
+            continue
+        if wins > races:
+            continue
+        if cls in out:
+            continue
+        out[cls] = (races, wins, losses, streak)
+    return out
+
+
+def observe_guest_save(card: dict[str, Any], previous: Any, current: Any,
+                       *, now: Optional[int] = None) -> dict[str, Any]:
+    """Advance local identity counters from two guest saves of this card.
+
+    The guest persists its race results through ``/player/saveData`` at the
+    end of the credit, so the per-class record deltas are an observation of
+    the guest's own counters, not a re-derivation of its scoring.  Only
+    increases of validated records are applied; replays (no delta), profile
+    resets (negative delta) and inconsistent records are ignored.
+
+    A finish position (2..8) is not carried by the save, so merit is added
+    only for a win: the first-place 12 points of the shared rule.  Merit for
+    other places is deliberately not guessed.
+
+    Returns a summary (empty when nothing was counted).
+    """
+    old = _class_records(previous)
+    new = _class_records(current)
+    if not old or not new:
+        return {}
+    d_races = d_wins = 0
+    classes: list[dict[str, int]] = []
+    for cls, (races, wins, _losses, _streak) in sorted(new.items()):
+        before = old.get(cls)
+        if before is None:
+            continue                      # first save of this class: baseline
+        dr = races - before[0]
+        dw = wins - before[1]
+        if dr < 0 or dw < 0 or dw > dr:
+            continue                      # reset or not a plausible result delta
+        if dr or dw:
+            classes.append({"class": cls, "races": dr, "wins": dw})
+            d_races += dr
+            d_wins += dw
+    if not d_races and not d_wins:
+        return {}
+    ts = _now() if now is None else int(now)
+    stored = ensure_identity(card, now=ts)
+    merit = 12 * d_wins
+    stored["races"] = max(0, _int(stored.get("races"), 0)) + d_races
+    stored["wins"] = max(0, _int(stored.get("wins"), 0)) + d_wins
+    stored["bonus_points"] = _int(stored.get("bonus_points"), 0) + merit
+    # A local result is the authority again until the next remote resolve.
+    stored.pop("remote_rank_points", None)
+    stored["updated_at"] = ts
+    ledger = stored.get("guest_results")
+    if not isinstance(ledger, list):
+        ledger = []
+    ledger.append({"at": ts, "races": d_races, "wins": d_wins,
+                   "merit": merit, "classes": classes})
+    stored["guest_results"] = ledger[-GUEST_RESULT_LEDGER_MAX:]
+    summary = {"races": d_races, "wins": d_wins, "merit": merit,
+               "classes": classes,
+               "rank_points": resolve(card)["rank_points"]}
+    return summary
 
 
 def apply_remote_identity(card: dict[str, Any], remote: dict[str, Any],

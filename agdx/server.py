@@ -151,8 +151,19 @@ def h_store(key):
         c = current_card()
         if c is not None:
             if key == "player_save":
-                merge_karts(c.get("data", {}).get("player_save"), req)
-                keep_name_and_records(c, c.get("data", {}).get("player_save"), req)
+                old_save = c.get("data", {}).get("player_save")
+                merge_karts(old_save, req)
+                keep_name_and_records(c, old_save, req)
+                # Resultado da corrida no fim do crédito: os contadores por
+                # classe do próprio save do jogo avançam a conta local
+                # (agdx/identity.py observe_guest_save). Repetição idêntica não
+                # conta de novo; moedas não são extraídas (slot em aberto).
+                observed = idmod.observe_guest_save(c, old_save, req)
+                if observed:
+                    log(f"resultado do jogo: +{observed['races']} corrida(s), "
+                        f"+{observed['wins']} vitoria(s), "
+                        f"+{observed['merit']} merito, "
+                        f"rank {observed['rank_points']} pts")
             c.setdefault("data", {})[key] = req
             c["data"][key + "_time"] = int(time.time())
             if key == "player_save":
@@ -174,6 +185,12 @@ def h_player_get(path, req):
             if not str(P[0]).strip("0"): P[0] = c["access_code"]
             if not P[1] and c.get("amid"): P[1] = int(c["amid"])
             if not P[3]: P[3] = "1"
+            # row32[0] é o slot do nome do jogador no próprio jogo: um
+            # OnlineName explícito aparece no HUD/entrada de nome/perfil do
+            # cartão sem patch no guest. Sem OnlineName o nome do jogo fica.
+            guest_name = idmod.guest_name_override(c)
+            if guest_name:
+                P[idmod.GUEST_NAME_INDEX] = guest_name
             log(f"progresso carregado: {c.get('player_name', '?')}")
             return [0] + rec
     return [0]

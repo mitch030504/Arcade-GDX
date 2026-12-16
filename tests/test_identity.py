@@ -34,11 +34,12 @@ def make_card(**over):
     return card
 
 
-def save_payload(name="MARIO", coins=0):
+def save_payload(name="MARIO", coins=0, classes=None, row_name=None):
     # Minimal saveData shape the fork server's converters tolerate.
     return [100001, "SHOP", 1700000000, "18.16",
-            [ACCESS, 100001, 0, "SHOP", 0, name, coins] + [0] * 24 + ["JPN"],
-            [[], [], []], [], [], [], 0, "0" * 103, [], 0]
+            [row_name if row_name is not None else ACCESS,
+             100001, 0, "SHOP", 0, name, coins] + [0] * 24 + ["JPN"],
+            [classes or [], [], []], [], [], [], 0, "0" * 103, [], 0]
 
 
 class ResolveTests(unittest.TestCase):
@@ -158,6 +159,72 @@ class ResolveTests(unittest.TestCase):
         r = idmod.resolve(card)
         self.assertNotEqual(r["card_save"]["save_sha256"],
                             r["card_save"]["current_save_sha256"])
+
+
+class GuestSurfaceTests(unittest.TestCase):
+    """What the Banapass/profile path can carry back to the guest."""
+
+    def test_name_override_is_only_an_explicit_online_name(self):
+        card = make_card(player_name="MARIO")
+        self.assertEqual(idmod.guest_name_override(card), "")
+        idmod.set_online_name(card, "ONLINE-1")
+        self.assertEqual(idmod.guest_name_override(card), "ONLINE-1")
+        idmod.set_online_name(card, "")
+        self.assertEqual(idmod.guest_name_override(card), "")
+        # The index is the guest's own name slot in row32, not a new field.
+        self.assertEqual(idmod.GUEST_NAME_INDEX, 0)
+
+    def test_observe_guest_save_baselines_then_counts_class_deltas(self):
+        card = make_card(player_name="MARIO")
+        first = save_payload(classes=[[0, 3, 1, 2, 1]])
+        self.assertEqual(idmod.observe_guest_save(card, None, first), {})
+        second = save_payload(classes=[[0, 4, 2, 2, 2]])
+        summary = idmod.observe_guest_save(card, first, second)
+        self.assertEqual((summary["races"], summary["wins"],
+                          summary["merit"]), (1, 1, 12))
+        self.assertEqual(summary["classes"],
+                         [{"class": 0, "races": 1, "wins": 1}])
+        r = idmod.resolve(card)
+        self.assertEqual((r["races"], r["wins"], r["bonus_points"]), (1, 1, 12))
+        # Identical replay of the same save counts nothing.
+        self.assertEqual(idmod.observe_guest_save(card, second, second), {})
+        self.assertEqual(idmod.resolve(card)["races"], 1)
+        # The audit ledger keeps the accepted observation.
+        self.assertEqual(len(card["identity"]["guest_results"]), 1)
+
+    def test_observe_guest_save_rejects_implausible_records(self):
+        card = make_card(player_name="MARIO")
+        old = save_payload(classes=[[0, 3, 1, 2, 1]])
+        # wins > races is impossible for a class record.
+        self.assertEqual(
+            idmod.observe_guest_save(card, old,
+                                     save_payload(classes=[[0, 4, 5, 2, 0]])), {})
+        # A decreasing counter is a reset, not a result.
+        self.assertEqual(
+            idmod.observe_guest_save(card, old,
+                                     save_payload(classes=[[0, 2, 0, 2, 1]])), {})
+        # A class with no previous record is a baseline, not a delta.
+        self.assertEqual(
+            idmod.observe_guest_save(card, old,
+                                     save_payload(classes=[[1, 9, 9, 0, 9]])), {})
+        # Malformed entries are ignored; a valid one in the same save counts.
+        mixed = save_payload(classes=[["x", 1, 1, 1, 1], [0, 4, 1, 2, 1],
+                                      [0, 9, 9, 9, 9]])
+        summary = idmod.observe_guest_save(card, old, mixed)
+        self.assertEqual((summary["races"], summary["wins"],
+                          summary["merit"]), (1, 0, 0))
+
+    def test_observe_guest_save_counts_multiple_classes_and_clears_remote(self):
+        card = make_card(player_name="MARIO")
+        idmod.ensure_identity(card)
+        card["identity"]["remote_rank_points"] = 900
+        old = save_payload(classes=[[0, 1, 0, 0, 0], [2, 5, 2, 1, 1]])
+        new = save_payload(classes=[[0, 2, 0, 0, 0], [2, 7, 4, 1, 2]])
+        summary = idmod.observe_guest_save(card, old, new)
+        self.assertEqual((summary["races"], summary["wins"],
+                          summary["merit"]), (3, 2, 24))
+        self.assertNotIn("remote_rank_points", card["identity"])
+        self.assertEqual(summary["rank_points"], 25 * 3 + 50 * 2 + 24)
 
 
 class LocalStoreTests(unittest.TestCase):
@@ -373,6 +440,44 @@ class ServerStampTests(unittest.TestCase):
         doc = self._card_file()
         self.assertEqual(doc["identity"]["online_name"], "KEEP-ME")
         self.assertEqual(doc["identity"]["card_save"]["revision"], 2)
+
+    def test_player_get_serves_explicit_online_name_in_guest_name_slot(self):
+        server = self.server
+        card = make_card(player_name="MARIO")
+        card["data"] = {"player_save": save_payload(row_name="MARIO")}
+        idmod.write_card(self.cards, card)
+        reply = server.h_player_get("/player/getData", [])
+        self.assertEqual(reply[0], 0)
+        self.assertEqual(reply[1][0], "MARIO")
+        # An explicit OnlineName replaces the guest's own name slot only in
+        # the reply: the saved card keeps the in-game name.
+        doc = self._card_file()
+        idmod.set_online_name(doc, "ONLINE-1")
+        idmod.write_card(self.cards, doc)
+        reply = server.h_player_get("/player/getData", [])
+        self.assertEqual(reply[1][0], "ONLINE-1")
+        self.assertEqual(self._card_file()["player_name"], "MARIO")
+
+    def test_save_data_advances_identity_from_guest_result_counters(self):
+        server = self.server
+        card = make_card(player_name="MARIO")
+        card["data"] = {"player_save": save_payload(classes=[[0, 1, 0, 0, 0]])}
+        idmod.write_card(self.cards, card)
+        # The guest's next credit-end save: one race, one win in class 0.
+        server.h_store("player_save")(
+            "/player/saveData",
+            save_payload(classes=[[0, 2, 1, 0, 1]]))
+        doc = self._card_file()
+        self.assertEqual((doc["identity"]["races"],
+                          doc["identity"]["wins"],
+                          doc["identity"]["bonus_points"]), (1, 1, 12))
+        # Replaying the same save does not double-count.
+        server.h_store("player_save")(
+            "/player/saveData",
+            save_payload(classes=[[0, 2, 1, 0, 1]]))
+        doc = self._card_file()
+        self.assertEqual(doc["identity"]["races"], 1)
+        self.assertEqual(doc["identity"]["wins"], 1)
 
 
 class CliTests(unittest.TestCase):
