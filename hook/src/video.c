@@ -19,14 +19,19 @@
 // Under Wine (auto) nothing is changed: Wine and gamescope handle the mode by themselves.
 #define COBJMACROS
 #include "hook.h"
+#include "video_res.h"
 #include <d3d9.h>
 #include <dxgi.h>
 #include <d3d10.h>
 
 int iat_hook_quiet(HMODULE mod, const char *dll, const char *func, void *repl, void **orig);  // hook.c
 
-#define GAME_W 1360
-#define GAME_H 768
+#define GAME_W VIDEO_RES_CABINET_W
+#define GAME_H VIDEO_RES_CABINET_H
+
+/* Configured back-buffer/swap-chain size; defaults to the cabinet 1360x768. */
+static VideoRes g_render = { GAME_W, GAME_H };
+static int g_custom_res;   // 1 when g_render differs from the cabinet size
 
 static HRESULT (WINAPI *o_Direct3DCreate9Ex)(UINT, IDirect3D9Ex **);
 
@@ -59,56 +64,95 @@ static void put_ptr(void **slot, void *v) {
     VirtualProtect(slot, sizeof v, old, &old);
 }
 
-// ---------------------------------------------------------------- 1360x768 in the mode list
-static int has_mode(IDirect3D9Ex *d, UINT ad, D3DFORMAT f, UINT n, UINT *refresh) {
+// ---------------------------------------------------------------- 1360x768 / custom resolution in the mode list
+static int has_mode_size(IDirect3D9Ex *d, UINT ad, D3DFORMAT f, UINT n, UINT w, UINT h, UINT *refresh) {
     int found = 0; *refresh = 60;
     for (UINT i = 0; i < n; i++) {
         D3DDISPLAYMODE m;
         if (o_EnumModes(d, ad, f, i, &m) != D3D_OK) continue;
-        if (m.Width == GAME_W && m.Height == GAME_H) found = 1;
+        if (m.Width == w && m.Height == h) found = 1;
         if (m.RefreshRate == 60) *refresh = 60;
     }
     return found;
 }
 
-static UINT WINAPI h_ModeCount(IDirect3D9Ex *d, UINT ad, D3DFORMAT f) {
-    UINT n = o_ModeCount(d, ad, f), r;
-    if (n && !has_mode(d, ad, f, n, &r)) {
-        static int said;
-        if (!said++) hlog("video: o monitor nao tem %dx%d; o modo foi acrescentado", GAME_W, GAME_H);
-        n++;
+// DXUT still asks for the cabinet's 1360x768 mode; add it when the monitor
+// lacks it, and also add the configured render size when it is different.
+static int d9_extra_modes(IDirect3D9Ex *d, UINT ad, D3DFORMAT f, UINT n, VideoRes out[2], UINT *refresh) {
+    if (!n) return 0;
+    VideoRes want[2];
+    int nw = video_res_extra_modes(&g_render, want);
+    int k = 0;
+    *refresh = 60;
+    for (int i = 0; i < nw; i++) {
+        UINT r = 60;
+        if (!has_mode_size(d, ad, f, n, want[i].width, want[i].height, &r)) out[k++] = want[i];
+        if (i == 0) *refresh = r;
     }
-    return n;
+    return k;
+}
+
+static UINT WINAPI h_ModeCount(IDirect3D9Ex *d, UINT ad, D3DFORMAT f) {
+    UINT n = o_ModeCount(d, ad, f);
+    if (!n) return n;
+    VideoRes extra[2]; UINT r = 60;
+    int k = d9_extra_modes(d, ad, f, n, extra, &r);
+    if (k) {
+        static int said;
+        if (!said++) {
+            if (g_custom_res) hlog("video: modos D3D9: garantindo 1360x768 e %ux%u", g_render.width, g_render.height);
+            else hlog("video: o monitor nao tem %ux%u; o modo foi acrescentado", GAME_W, GAME_H);
+        }
+    }
+    return n + (UINT)k;
 }
 
 static HRESULT WINAPI h_EnumModes(IDirect3D9Ex *d, UINT ad, D3DFORMAT f, UINT i, D3DDISPLAYMODE *m) {
-    UINT n = o_ModeCount(d, ad, f), r;
-    if (n && i == n && !has_mode(d, ad, f, n, &r)) {
-        m->Width = GAME_W; m->Height = GAME_H; m->RefreshRate = r; m->Format = f;
+    UINT n = o_ModeCount(d, ad, f);
+    VideoRes extra[2]; UINT r = 60;
+    int k = d9_extra_modes(d, ad, f, n, extra, &r);
+    if (k && i >= n && i < n + (UINT)k) {
+        const VideoRes *v = &extra[i - n];
+        m->Width = v->width; m->Height = v->height; m->RefreshRate = r; m->Format = f;
         return D3D_OK;
     }
     return o_EnumModes(d, ad, f, i, m);
 }
 
-static int has_mode_ex(IDirect3D9Ex *d, UINT ad, const D3DDISPLAYMODEFILTER *flt, UINT n) {
+static int has_mode_ex_size(IDirect3D9Ex *d, UINT ad, const D3DDISPLAYMODEFILTER *flt, UINT n,
+                            UINT w, UINT h) {
     for (UINT i = 0; i < n; i++) {
         D3DDISPLAYMODEEX m = { sizeof m };
-        if (o_EnumModesEx(d, ad, flt, i, &m) == D3D_OK && m.Width == GAME_W && m.Height == GAME_H) return 1;
+        if (o_EnumModesEx(d, ad, flt, i, &m) == D3D_OK && m.Width == w && m.Height == h) return 1;
     }
     return 0;
 }
 
+static int d9_extra_modes_ex(IDirect3D9Ex *d, UINT ad, const D3DDISPLAYMODEFILTER *flt, UINT n, VideoRes out[2]) {
+    if (!n) return 0;
+    VideoRes want[2];
+    int nw = video_res_extra_modes(&g_render, want);
+    int k = 0;
+    for (int i = 0; i < nw; i++)
+        if (!has_mode_ex_size(d, ad, flt, n, want[i].width, want[i].height)) out[k++] = want[i];
+    return k;
+}
+
 static UINT WINAPI h_ModeCountEx(IDirect3D9Ex *d, UINT ad, const D3DDISPLAYMODEFILTER *flt) {
     UINT n = o_ModeCountEx(d, ad, flt);
-    if (n && !has_mode_ex(d, ad, flt, n)) n++;
-    return n;
+    if (!n) return n;
+    VideoRes extra[2];
+    return n + (UINT)d9_extra_modes_ex(d, ad, flt, n, extra);
 }
 
 static HRESULT WINAPI h_EnumModesEx(IDirect3D9Ex *d, UINT ad, const D3DDISPLAYMODEFILTER *flt, UINT i,
                                     D3DDISPLAYMODEEX *m) {
     UINT n = o_ModeCountEx(d, ad, flt);
-    if (n && i == n && !has_mode_ex(d, ad, flt, n)) {
-        m->Width = GAME_W; m->Height = GAME_H; m->RefreshRate = 60;
+    VideoRes extra[2];
+    int k = d9_extra_modes_ex(d, ad, flt, n, extra);
+    if (k && i >= n && i < n + (UINT)k) {
+        const VideoRes *v = &extra[i - n];
+        m->Width = v->width; m->Height = v->height; m->RefreshRate = 60;
         m->Format = flt ? flt->Format : D3DFMT_X8R8G8B8;
         m->ScanLineOrdering = D3DSCANLINEORDERING_PROGRESSIVE;
         return D3D_OK;
@@ -117,8 +161,28 @@ static HRESULT WINAPI h_EnumModesEx(IDirect3D9Ex *d, UINT ad, const D3DDISPLAYMO
 }
 
 // ---------------------------------------------------------------- windowed device, borderless window
+static void apply_present_res(D3DPRESENT_PARAMETERS *pp) {
+    if (!pp) return;
+    if (pp->BackBufferWidth != g_render.width || pp->BackBufferHeight != g_render.height) {
+        static int said;
+        if (said++ < 8)
+            hlog("video: D3D9 back buffer %ux%u -> %ux%u", pp->BackBufferWidth, pp->BackBufferHeight,
+                 g_render.width, g_render.height);
+        pp->BackBufferWidth = g_render.width;
+        pp->BackBufferHeight = g_render.height;
+    }
+}
+static void apply_display_mode(D3DDISPLAYMODEEX *fm) {
+    if (!fm) return;
+    if (fm->Width != g_render.width || fm->Height != g_render.height) {
+        fm->Width = g_render.width;
+        fm->Height = g_render.height;
+    }
+}
 static void to_windowed(D3DPRESENT_PARAMETERS *pp, HWND focus) {
-    if (!pp || !g_borderless) return;
+    if (!pp) return;
+    if (g_custom_res) apply_present_res(pp);
+    if (!g_borderless) return;
     hlog("video: dispositivo %ux%u %s %uHz swap=%d", pp->BackBufferWidth, pp->BackBufferHeight,
          pp->Windowed ? "janela" : "tela cheia", pp->FullScreen_RefreshRateInHz, (int)pp->SwapEffect);
     if (!pp->Windowed) {
@@ -148,13 +212,28 @@ static void cover_monitor(void) {
 static HRESULT WINAPI h_Reset(IDirect3DDevice9 *dev, D3DPRESENT_PARAMETERS *pp) {
     to_windowed(pp, NULL);
     HRESULT r = o_Reset(dev, pp);
+    if (FAILED(r) && !g_borderless && pp && !pp->Windowed) {
+        hlog("video: Reset em tela cheia exclusiva falhou (0x%08lx); passando para janela sem borda",
+             (unsigned long)r);
+        g_borderless = 1;
+        to_windowed(pp, NULL);
+        r = o_Reset(dev, pp);
+    }
     if (SUCCEEDED(r)) cover_monitor();
     return r;
 }
 
 static HRESULT WINAPI h_ResetEx(IDirect3DDevice9Ex *dev, D3DPRESENT_PARAMETERS *pp, D3DDISPLAYMODEEX *fm) {
     to_windowed(pp, NULL);
+    if (g_custom_res && !g_borderless) apply_display_mode(fm);
     HRESULT r = o_ResetEx(dev, pp, g_borderless ? NULL : fm);
+    if (FAILED(r) && !g_borderless && pp && !pp->Windowed) {
+        hlog("video: ResetEx em tela cheia exclusiva falhou (0x%08lx); passando para janela sem borda",
+             (unsigned long)r);
+        g_borderless = 1;
+        to_windowed(pp, NULL);
+        r = o_ResetEx(dev, pp, NULL);
+    }
     if (SUCCEEDED(r)) cover_monitor();
     return r;
 }
@@ -173,6 +252,13 @@ static HRESULT WINAPI h_CreateDevice(IDirect3D9Ex *d, UINT ad, D3DDEVTYPE t, HWN
                                      D3DPRESENT_PARAMETERS *pp, IDirect3DDevice9 **out) {
     to_windowed(pp, focus);
     HRESULT r = o_CreateDevice(d, ad, t, focus, fl, pp, out);
+    if (FAILED(r) && !g_borderless && pp && !pp->Windowed) {
+        hlog("video: CreateDevice em tela cheia exclusiva falhou (0x%08lx); passando para janela sem borda",
+             (unsigned long)r);
+        g_borderless = 1;
+        to_windowed(pp, focus);
+        r = o_CreateDevice(d, ad, t, focus, fl, pp, out);
+    }
     if (SUCCEEDED(r) && out && *out) { hook_device(*out, 0); cover_monitor(); }
     else hlog("video: CreateDevice falhou (0x%08lx)", (unsigned long)r);
     return r;
@@ -181,7 +267,15 @@ static HRESULT WINAPI h_CreateDevice(IDirect3D9Ex *d, UINT ad, D3DDEVTYPE t, HWN
 static HRESULT WINAPI h_CreateDeviceEx(IDirect3D9Ex *d, UINT ad, D3DDEVTYPE t, HWND focus, DWORD fl,
                                        D3DPRESENT_PARAMETERS *pp, D3DDISPLAYMODEEX *fm, IDirect3DDevice9Ex **out) {
     to_windowed(pp, focus);
+    if (g_custom_res && !g_borderless) apply_display_mode(fm);
     HRESULT r = o_CreateDeviceEx(d, ad, t, focus, fl, pp, g_borderless ? NULL : fm, out);   // windowed: no full-screen mode
+    if (FAILED(r) && !g_borderless && pp && !pp->Windowed) {
+        hlog("video: CreateDeviceEx em tela cheia exclusiva falhou (0x%08lx); passando para janela sem borda",
+             (unsigned long)r);
+        g_borderless = 1;
+        to_windowed(pp, focus);
+        r = o_CreateDeviceEx(d, ad, t, focus, fl, pp, NULL, out);
+    }
     if (SUCCEEDED(r) && out && *out) { hook_device((IDirect3DDevice9 *)*out, 1); cover_monitor(); }
     else hlog("video: CreateDeviceEx falhou (0x%08lx)", (unsigned long)r);
     return r;
@@ -215,7 +309,8 @@ static D3D10DevSwap1_t o_D3D10CreateDeviceAndSwapChain1;
 // Builds the list the game sees: what the monitor lists for that format; when it lists none (some
 // Windows 11 drivers give no modes for R8G8B8A8_UNORM_SRGB, the format the game asks for first),
 // the modes of a plain 8-bit format with the format rewritten, or else the desktop size; plus
-// 1360x768 when it's missing. DXUT finds "no compatible devices" when every list is empty (#1).
+// 1360x768 and the configured render size when missing. DXUT finds "no compatible devices" when
+// every list is empty (#1).
 static int mode_list(void *out, DXGI_FORMAT f, UINT flags, DXGI_MODE_DESC **res) {
     static const DXGI_FORMAT alt[] = { DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM,
                                        DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB };
@@ -227,7 +322,7 @@ static int mode_list(void *out, DXGI_FORMAT f, UINT flags, DXGI_MODE_DESC **res)
         if (k >= 0 && (!eight || q == f)) continue;
         UINT c = 0;
         if (FAILED(o_GetDisplayModeList(out, q, flags, &c, NULL)) || !c) continue;
-        all = calloc(c + 1, sizeof *all);
+        all = calloc(c + 2, sizeof *all);
         if (!all) return -1;
         if (FAILED(o_GetDisplayModeList(out, q, flags, &c, all)) || !c) { free(all); all = NULL; continue; }
         for (UINT i = 0; i < c; i++) all[i].Format = f;
@@ -237,7 +332,7 @@ static int mode_list(void *out, DXGI_FORMAT f, UINT flags, DXGI_MODE_DESC **res)
         DXGI_OUTPUT_DESC od; memset(&od, 0, sizeof od);
         typedef HRESULT (WINAPI *GetDesc_t)(void *, DXGI_OUTPUT_DESC *);
         if (SUCCEEDED(((GetDesc_t)(*(void ***)out)[7])(out, &od))) {
-            all = calloc(2, sizeof *all);
+            all = calloc(3, sizeof *all);           // desktop + cabinet + custom
             if (!all) return -1;
             all[0].Width = od.DesktopCoordinates.right - od.DesktopCoordinates.left;
             all[0].Height = od.DesktopCoordinates.bottom - od.DesktopCoordinates.top;
@@ -246,19 +341,31 @@ static int mode_list(void *out, DXGI_FORMAT f, UINT flags, DXGI_MODE_DESC **res)
         }
     }
     if (!n) return -1;
-    int has = 0, pick = n - 1;
+    VideoRes want[2];
+    int nw = video_res_extra_modes(&g_render, want);
+    int missing[2] = { 0, 0 }, pick = n - 1;
     for (UINT i = 0; i < n; i++) {
-        if (all[i].Width == GAME_W && all[i].Height == GAME_H) has = 1;
+        for (int k = 0; k < nw; k++)
+            if (all[i].Width == want[k].width && all[i].Height == want[k].height) missing[k] = 1;
         if (all[i].RefreshRate.Denominator && all[i].RefreshRate.Numerator / all[i].RefreshRate.Denominator == 60) pick = i;
     }
-    if (!has) {
-        all[n] = all[pick]; all[n].Width = GAME_W; all[n].Height = GAME_H;
+    for (int k = 0; k < nw; k++) {
+        if (missing[k]) continue;
+        all[n] = all[pick]; all[n].Width = want[k].width; all[n].Height = want[k].height;
         if (!all[n].RefreshRate.Denominator) { all[n].RefreshRate.Numerator = 60; all[n].RefreshRate.Denominator = 1; }
         n++;
     }
     static int said[128];
-    if ((unsigned)f < 128 && !said[f]++)
-        hlog("video: modos DXGI do formato %d: %u (%s%s)", (int)f, n, from, has ? "" : ", 1360x768 acrescentado");
+    if ((unsigned)f < 128 && !said[f]++) {
+        int add_cab = !missing[0];
+        int add_custom = nw == 2 && !missing[1];
+        char extra[96] = "";
+        if (add_cab && add_custom)
+            snprintf(extra, sizeof extra, ", 1360x768 e %ux%u acrescentados", g_render.width, g_render.height);
+        else if (add_cab) snprintf(extra, sizeof extra, ", 1360x768 acrescentado");
+        else if (add_custom) snprintf(extra, sizeof extra, ", %ux%u acrescentado", g_render.width, g_render.height);
+        hlog("video: modos DXGI do formato %d: %u (%s%s)", (int)f, n, from, extra);
+    }
     *res = all;
     return (int)n;
 }
@@ -358,13 +465,21 @@ static HRESULT WINAPI h_SetFullscreenState(void *sc, BOOL fs, void *target) {
     if (fs) { static int said; if (!said++) hlog("video: pedido de tela cheia exclusiva ignorado (janela sem borda)"); return S_OK; }
     return o_SetFullscreenState(sc, fs, target);
 }
-// The back buffer stays 1360x768 and DXGI stretches it to the window. DXUT resizes it to the window's
-// size on WM_SIZE, but the game keeps drawing a 1360x768 picture in the corner of it (#10).
+// The back buffer stays at the configured render size (1360x768 by default) and DXGI stretches it to
+// the window. DXUT resizes it to the window's size on WM_SIZE, but the game keeps drawing a 1360x768
+// picture in the corner of it (#10); keep ResizeBuffers pinned to the render size too.
 typedef HRESULT (WINAPI *ResizeBuffers_t)(void *, UINT, UINT, UINT, DXGI_FORMAT, UINT);
 static ResizeBuffers_t o_ResizeBuffers;
 static HRESULT WINAPI h_ResizeBuffers(void *sc, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT fl) {
-    if (!g_borderless) return o_ResizeBuffers(sc, n, w, h, f, fl);
-    return o_ResizeBuffers(sc, n, GAME_W, GAME_H, f, fl);
+    if (!g_borderless && !g_custom_res) return o_ResizeBuffers(sc, n, w, h, f, fl);
+    if (w != g_render.width || h != g_render.height) {
+        static int said;
+        if (said++ < 8)
+            hlog("video: ResizeBuffers %ux%u -> %ux%u", w, h, g_render.width, g_render.height);
+        w = g_render.width;
+        h = g_render.height;
+    }
+    return o_ResizeBuffers(sc, n, w, h, f, fl);
 }
 static void hook_swapchain(void *sc) {
     void **vt = *(void ***)sc;
@@ -372,9 +487,21 @@ static void hook_swapchain(void *sc) {
     o_SetFullscreenState = (SetFullscreen_t)vt[10]; put_ptr(&vt[10], (void *)h_SetFullscreenState);
     o_ResizeBuffers = (ResizeBuffers_t)vt[13]; put_ptr(&vt[13], (void *)h_ResizeBuffers);
 }
+static void sc_apply_res(DXGI_SWAP_CHAIN_DESC *d) {
+    if (!d) return;
+    if (d->BufferDesc.Width != g_render.width || d->BufferDesc.Height != g_render.height) {
+        static int said;
+        if (said++ < 8)
+            hlog("video: swap chain %ux%u -> %ux%u", d->BufferDesc.Width, d->BufferDesc.Height,
+                 g_render.width, g_render.height);
+        d->BufferDesc.Width = g_render.width;
+        d->BufferDesc.Height = g_render.height;
+    }
+}
 static void sc_windowed(DXGI_SWAP_CHAIN_DESC *d) {
     if (!d) return;
     if (d->OutputWindow) game_wnd = d->OutputWindow;
+    sc_apply_res(d);
     if (!g_borderless) {
         hlog("video: swap chain %ux%u %s (tela cheia exclusiva; a placa de video ajusta ao monitor)",
              d->BufferDesc.Width, d->BufferDesc.Height, d->Windowed ? "janela" : "tela cheia");
@@ -534,11 +661,22 @@ static int running_on_wine(void) {
 
 void video_hooks(HMODULE exe) {
     iat_hook_quiet(exe, "USER32.dll", "MessageBoxW", (void *)h_MessageBoxW, (void **)&o_MessageBoxW);
+    char res_txt[64];
+    GetPrivateProfileStringA("Video", "CustomResolution", "1360x768", res_txt, sizeof res_txt, g_ini);
+    int pr = video_res_parse(res_txt, &g_render);
+    g_custom_res = !video_res_is_cabinet(&g_render);
+    if (pr < 0)
+        hlog("video: CustomResolution \"%s\" invalida; usando %ux%u", res_txt, g_render.width, g_render.height);
+    else if (g_custom_res)
+        hlog("video: CustomResolution %ux%u (experimental; a cena/UI/agua do jogo ainda pode usar 1360x768)",
+             g_render.width, g_render.height);
     char b[16];
     GetPrivateProfileStringA("Video", "Borderless", "auto", b, sizeof b, g_ini);
     int is_auto = !(b[0] >= '0' && b[0] <= '9');
-    if (is_auto && running_on_wine()) return;   // Wine / gamescope handle the mode
-    g_borderless = is_auto || atoi(b) != 0;
+    int wine = running_on_wine();
+    if (is_auto && wine && !g_custom_res) return;   // Wine / gamescope handle the mode
+    // Under Wine's automatic mode only hook the custom resolution; Wine/gamescope still own the window.
+    g_borderless = (is_auto && wine) ? 0 : (is_auto || atoi(b) != 0);
     // DPI aware: on a scaled monitor (4K at 200%...) Windows would otherwise draw the game at a
     // fraction of the screen (#10)
     {   HMODULE u = GetModuleHandleA("user32.dll");
@@ -556,7 +694,9 @@ void video_hooks(HMODULE exe) {
     iat_hook_quiet(exe, "d3d10_1.dll", "D3D10CreateDeviceAndSwapChain1", (void *)h_D3D10CreateDeviceAndSwapChain1,
                    (void **)&o_D3D10CreateDeviceAndSwapChain1);
     iat_hook_quiet(exe, "USER32.dll", "SetWindowPos", (void *)h_SetWindowPos, (void **)&o_SetWindowPos);
-    hlog("video: modo 1360x768 garantido, %s (Direct3D 9 %s, Direct3D 10 %s)",
-         g_borderless ? "tela cheia em janela sem borda" : "tela cheia exclusiva",
+    hlog("video: modo %ux%u garantido, %s (Direct3D 9 %s, Direct3D 10 %s)",
+         g_render.width, g_render.height,
+         g_borderless ? "tela cheia em janela sem borda" :
+             (is_auto && wine ? "Wine (resolucao personalizada)" : "tela cheia exclusiva"),
          d9 ? "sim" : "nao importado", gp ? "sim" : "GetProcAddress nao importado");
 }

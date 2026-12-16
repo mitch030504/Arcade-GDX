@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
                                QRadioButton, QScrollArea, QSlider, QSpinBox, QTabWidget, QToolButton, QVBoxLayout,
                                QWidget, QButtonGroup, QSizePolicy)
 
-from . import paths, plat
+from . import paths, plat, resolution
 from .i18n import tx
 
 HOME = os.path.expanduser("~")
@@ -892,8 +892,17 @@ class MainWindow(QMainWindow):
         cur = self.cfg.get("Video", "Borderless", fallback="auto").strip().lower()
         self.v_mode.setCurrentIndex(max(0, self.v_mode.findData(cur)))
         self.v_mode.setToolTip(tx("Windows. Automático = janela sem borda. Na tela cheia exclusiva as janelas de cartão e pausa não aparecem por cima do jogo (tela preta). No Linux o gamescope cuida disso."))
+        self.v_res = QComboBox(); self.v_res.setEditable(True)
+        for item in (resolution.DEFAULT, "1600x900", "1920x1080", "2560x1440", "3840x2160"):
+            self.v_res.addItem(item)
+        cur_res = resolution.parse_resolution(self.cfg.get("Video", "CustomResolution", fallback=resolution.DEFAULT))
+        self.v_res.setEditText(cur_res or resolution.DEFAULT)
+        self.v_res.setToolTip(tx("Resolução do back buffer (swapchain), ex.: 1920x1080. O padrão do gabinete é 1360x768. Valores diferentes de 1360x768 são experimentais: a cena, a interface e a água/iluminação do jogo ainda podem assumir 1360x768."))
+        self.v_res.activated.connect(self.on_opt)
+        if self.v_res.lineEdit(): self.v_res.lineEdit().editingFinished.connect(self.on_opt)
         vl.addWidget(self.v_limit, 0, 0, 1, 2); vl.addWidget(self.v_vsync, 1, 0, 1, 2)
         vl.addWidget(QLabel(tx("Modo de tela (Windows)")), 2, 0); vl.addWidget(self.v_mode, 2, 1)
+        vl.addWidget(QLabel(tx("Resolução de renderização (LxA)")), 3, 0); vl.addWidget(self.v_res, 3, 1)
         self.v_limit.toggled.connect(self.on_opt); self.v_vsync.toggled.connect(self.on_opt)
         self.v_mode.currentIndexChanged.connect(self.on_opt)
         side.addWidget(vg)
@@ -960,7 +969,7 @@ class MainWindow(QMainWindow):
             except configparser.Error:
                 self.cfg.read(INI, encoding="latin-1")
             self._ini_mtime = os.path.getmtime(INI)
-        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Network"):
+        for s in ("General", "Bindings", "Analog", "Force", "Camera", "Card", "Banapass", "Options", "Video", "Network"):
             if not self.cfg.has_section(s): self.cfg.add_section(s)
 
     def save(self):
@@ -998,6 +1007,15 @@ class MainWindow(QMainWindow):
             self.cfg.set("Video", "FpsLimit", "60" if self.v_limit.isChecked() else "0")
             self.cfg.set("Video", "VSync", "1" if self.v_vsync.isChecked() else "0")
             self.cfg.set("Video", "Borderless", self.v_mode.currentData())
+        if hasattr(self, "v_res"):
+            if not self.cfg.has_section("Video"): self.cfg.add_section("Video")
+            res = resolution.parse_resolution(self.v_res.currentText())
+            if res is None:
+                self.status.setText("✗ " + tx("Resolução inválida. Use LARGURAxALTURA (ex.: 1920x1080), entre 320x240 e 7680x4320."))
+                return
+            if self.v_res.currentText().strip() != res:
+                self.v_res.setEditText(res)
+            self.cfg.set("Video", "CustomResolution", res)
         # o servidor local também grava o [Card] (janela de escolha): não sobrescrever com valor velho
         if hasattr(self, "_ini_mtime") and os.path.exists(INI) and os.path.getmtime(INI) != self._ini_mtime:
             disk = configparser.ConfigParser(interpolation=None, strict=False); disk.optionxform = str
@@ -1041,6 +1059,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "pedal_mode"):
             self.pedal_mode.setCurrentIndex(max(0, self.pedal_mode.findData("separate")))
             self.combined_axis.setValue(2); self.prefer_wheel.setChecked(True)
+        if hasattr(self, "v_res"):
+            self.v_res.setEditText(resolution.DEFAULT)
         self.save()
 
     # -------------------------------------------------- helper

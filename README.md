@@ -48,6 +48,9 @@ cards that keep your progress, controller setup in a window, and the English fan
 - ⚡ **Fast boot**: the cabinet loading goes from about 80 s to about 35 s to the attract demo, and the NOTICE screen is skipped. Both are options.
 - 🖥️ **Steady full screen on Linux.** With gamescope installed, Alt+Tab never leaves the picture
   stuck in a corner.
+- 🖥️ **Custom render size (experimental).** `[Video] CustomResolution` (default `1360x768`, also
+  in **Controls & Banapass → Video**) sets the back-buffer/swap-chain size, e.g. `1920x1080`; see
+  [Video and custom resolution](#video-and-custom-resolution) for limits and the rendering caveat.
 - 📦 **Portable.** Everything lives in one data folder (`recompdata`), so moving or backing up the
   game is copying a folder.
 
@@ -165,6 +168,36 @@ Steam Input's virtual Xbox pad is the only view of the controller. In-game under
 controls work through Wine's own SDL backend; Steam Input's paddle/touchpad remaps only reach the game
 on native Windows. If SDL3 does not see the controller, check that your user can read the puck's
 `/dev/hidraw*` node (`ls -l /dev/hidraw*`; Steam's udev rules normally grant it).
+
+## Video and custom resolution
+
+The cabinet runs at 1360x768 and that stays the default. Arcade GDX can size the back
+buffer/swap chain from `mkdxhook.ini`:
+
+```ini
+[Video]
+CustomResolution = 1360x768
+```
+
+Use `WIDTHxHEIGHT` (x or X), e.g. `1920x1080` or `2560x1440`. Valid bounds are 320x240 to
+7680x4320 (and at most 7680×4320 pixels); empty, `auto`, `default` and `cabinet` mean 1360x768.
+Invalid text is logged in `mkdxhook.log` and falls back to 1360x768. The same field is in
+**Controls & Banapass → Video**.
+
+The loader adds both the cabinet 1360x768 mode DXUT asks for and the configured mode to the
+Direct3D 9/DXGI lists, pins Direct3D 9 `BackBufferWidth/Height` and DXGI swap-chain/`ResizeBuffers`
+to the configured size, keeps the borderless window stretched over the screen (DXGI/window scaling
+stretches the back buffer), and falls back to borderless if exclusive full screen fails. On Linux,
+gamescope's virtual screen (`-w/-h`) follows the same value; with `Borderless = auto` under Wine the
+loader only hooks when the value differs from 1360x768.
+
+> [!WARNING]
+> **Non-default resolutions are experimental.** Changing the back-buffer size does not yet port
+> the game's high-resolution rendering work (gap A6): the guest still assumes 1360x768 for the 3D
+> scene targets, 2D UI layout and the five water G-buffer targets, and the 2026 water/lighting fix
+> is not implemented in the fork. Expect scaling/cropping, unscaled UI or water/lighting artifacts
+> at non-default sizes. Keep 1360x768 unless you are testing; true high-resolution support needs
+> guest-side scene/UI/water patches and live validation.
 
 ## Banapass cards
 

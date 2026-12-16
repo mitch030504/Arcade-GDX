@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 
-from . import paths, plat, prepare
+from . import paths, plat, prepare, resolution
 
 
 def option(key, default):
@@ -38,6 +38,17 @@ def screen_size():
     return None
 
 
+def custom_resolution():
+    """Render size from [Video] CustomResolution (invalid/absent -> cabinet 1360x768)."""
+    c = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        c.read(paths.INI, encoding="utf-8")
+        raw = c.get("Video", "CustomResolution", fallback=resolution.DEFAULT)
+    except configparser.Error:
+        raw = resolution.DEFAULT
+    return resolution.resolution_size(raw)
+
+
 def link_drive(letter, target):
     dd = os.path.join(paths.PFX, "dosdevices")
     os.makedirs(dd, exist_ok=True)
@@ -56,11 +67,13 @@ def linux_cmd():
     cmd = ["wine", paths.GAME_EXE]
     if shutil.which("gamemoderun"):
         cmd = ["gamemoderun"] + cmd
-    # The game runs full screen at 1360x768. Without help, Wine changes the monitor's mode and an
-    # Alt+Tab leaves the picture stuck in the top-left corner. Inside gamescope the game sees a real
-    # 1360x768 screen and gamescope scales it to the whole monitor.
+    # The game runs full screen at its configured render size (1360x768 by default). Without help,
+    # Wine changes the monitor's mode and an Alt+Tab leaves the picture stuck in the top-left corner.
+    # Inside gamescope the game sees a virtual screen of that render size and gamescope scales it to
+    # the whole monitor.
     if option("Gamescope", 1) == 1 and shutil.which("gamescope") and os.environ.get("ARCADEGDX_NO_GAMESCOPE") != "1":
-        gs = ["gamescope", "-w", "1360", "-h", "768"]
+        rw, rh = custom_resolution()
+        gs = ["gamescope", "-w", str(rw), "-h", str(rh)]
         size = screen_size()
         if size:
             gs += ["-W", str(size[0]), "-H", str(size[1])]

@@ -23,6 +23,21 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
 - **Tests**: `tests/test_world.py` covers options, seat file preparation, embedded service
   reuse/locking, 4-seat room + relay replication and a 4-netns TAP discovery/session mesh.
 
+### Video: configurable render/back-buffer resolution (next release, fork)
+- **`[Video] CustomResolution`** (default `1360x768`, editable in **Controls & Banapass → Video**)
+  chooses the back-buffer/swap-chain size as `WIDTHxHEIGHT`, e.g. `1920x1080` or `2560x1440`.
+  The loader validates the value (`320x240`..`7680x4320`, max 7680×4320 pixels; empty/auto/default
+  use the cabinet default, invalid text logs a warning and falls back to `1360x768`), reports the
+  cabinet and configured modes in the Direct3D 9/DXGI mode lists, pins D3D9 back buffers and DXGI
+  swap-chain/ResizeBuffers to the configured size (stretched to the borderless window), and keeps
+  the borderless fallback when exclusive full screen fails. On Linux gamescope's internal size
+  (`-w/-h`) follows the option too.
+- **Experimental / A6 not solved:** this changes the render/back-buffer size, not the game's 3D
+  scene targets, UI layout or water/lighting fixes. The guest still assumes 1360x768 in places, so
+  non-default resolutions may show scaling/layout issues or water/lighting artifacts; the default
+  `1360x768` path is unchanged. True high-resolution parity needs guest-side scene/UI/water patches
+  and live validation.
+
 ### Controller fixes (next release, fork)
 - **Test Mode navigation can be scripted**: `[Test] KeysAtMs` in `mkdxhook.ini` (or
   `MKDX_TEST_KEYS_AT_MS`) presses Up/Down/Enter/Test/Service/... at set times, e.g.

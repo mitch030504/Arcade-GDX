@@ -30,6 +30,9 @@
 - Itens promocionais (QR) liberados e narrador desligado por padrão.
 - Boot rápido: o carregamento do gabinete cai de uns 80 s para uns 35 s até a demonstração, e a tela NOTICE é pulada. As duas coisas são opções.
 - **Tela cheia estável no Linux** com o gamescope: o Alt+Tab não deixa mais a imagem presa no canto.
+- **Resolução de renderização configurável (experimental):** `[Video] CustomResolution` no
+  `mkdxhook.ini` (padrão `1360x768`, também em **Controles e idioma → Vídeo**), ex.: `1920x1080`.
+  Valores diferentes de 1360x768 ainda podem afetar cena/interface/água; veja o README em inglês.
 
 ## Como usar
 

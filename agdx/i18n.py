@@ -67,6 +67,11 @@ EN = {
         "Windows. Automatic = borderless window. In exclusive full screen the card and pause windows can't show over the game (black screen). On Linux gamescope takes care of it.",
     "Modo de tela (Windows)": "Screen mode (Windows)", "Botão 1 (Enter do menu de teste)": "Button 1 (test menu Enter)",
     "Item (botão direito do volante)": "Item (right wheel button)",
+    "Resolução de renderização (LxA)": "Render resolution (WxH)",
+    "Resolução do back buffer (swapchain), ex.: 1920x1080. O padrão do gabinete é 1360x768. Valores diferentes de 1360x768 são experimentais: a cena, a interface e a água/iluminação do jogo ainda podem assumir 1360x768.":
+        "Back-buffer (swapchain) resolution, e.g. 1920x1080. The cabinet default is 1360x768. Values other than 1360x768 are experimental: the game's scene, UI and water/lighting may still assume 1360x768.",
+    "Resolução inválida. Use LARGURAxALTURA (ex.: 1920x1080), entre 320x240 e 7680x4320.":
+        "Invalid resolution. Use WIDTHxHEIGHT (e.g. 1920x1080), between 320x240 and 7680x4320.",
     # binding names (config.describe)
     "clique analógico esq.": "left stick click",
     "clique analógico dir.": "right stick click",
