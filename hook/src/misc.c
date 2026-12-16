@@ -1,4 +1,5 @@
 #include "hook.h"
+#include "input_map.h"
 #include <string.h>
 
 static uint8_t *g_exe;
@@ -128,34 +129,32 @@ static DWORD WINAPI dbg_thread(LPVOID p) {
             if (o && !IsBadReadPtr(o, 0x60)) hlog("dbg ec2a10: %x %x %x %x | 54=%x 5e=%x", o[0], o[1], o[2], o[3], o[0x15], ((uint8_t*)o)[0x5e]);
     }
 }
-uint32_t tm_switch_board;
 void *tm_switch_tramp;
 void *tm_no_vendor_tramp;
 extern void tm_switch_hook(void);
 extern void tm_no_vendor_hook(void);
 
-// 0x5F9190 rebuilds the 7-bit Test Mode switch word from board+0x15C..0x162,
-// but 0x5F63C0 only copies them while [0xEC2470] == 0 (never after boot).
-// Refresh those bytes from the live JVS snapshot before the original reads
-// them, and clear the runtime IC-vendor copy at 0x601EC0 instead of editing
-// the operator's TestMode record (record +0x1A).
+// 0x5F9190 rebuilds the 7-bit Test Mode switch word from board+0x15C..0x162.
+// The guest copies those fields from the live JVS snapshot in 0x5F63C0, which
+// only runs in COM3 worker states 1..4 (state 0 skips the copy), so the refresh
+// here keeps the word current independently of the worker.  The snapshot the
+// guest reads (0x5F6961) is D = *(uint32_t*)(*(uint32_t*)0xEC3728) and its
+// fields are at D+0x300 (base +0x300 + 0x187/0x18C/0x18D/0x18E/0x191/0x199/
+// 0x195+0x196), lifted with setne (!= 0).  Do not read [0xEC3728]+0x300 (the
+// holder object, always zero) and do not mask with &1.
 void tm_switch_refresh(uint32_t board)
 {
-    uint32_t snap;
-    uint8_t *s, *b;
+    uint32_t holder, snap;
+    uint8_t *d, *b;
     if (!g_exe || board < 0x10000u) return;
-    snap = *(uint32_t *)(g_exe + (0xEC3728 - 0x400000));
+    holder = *(uint32_t *)(g_exe + (0xEC3728 - 0x400000));
+    if (holder < 0x10000u || IsBadReadPtr((void *)(uintptr_t)holder, 4)) return;
+    snap = *(uint32_t *)(uintptr_t)holder;
     if (snap < 0x10000u) return;
-    s = (uint8_t *)(uintptr_t)snap;
+    d = (uint8_t *)(uintptr_t)snap;
     b = (uint8_t *)(uintptr_t)board;
-    if (IsBadReadPtr(s, 0x4A0) || IsBadWritePtr(b + 0x15C, 7)) return;
-    b[0x15E] = s[0x300 + 0x187] & 1u;   // Test
-    b[0x15F] = s[0x300 + 0x18C] & 1u;   // Service
-    b[0x160] = s[0x300 + 0x18D] & 1u;   // up
-    b[0x161] = s[0x300 + 0x18E] & 1u;   // down
-    b[0x162] = s[0x300 + 0x191] & 1u;   // enter
-    b[0x15D] = s[0x300 + 0x199] & 1u;
-    b[0x15C] = (s[0x300 + 0x195] | s[0x300 + 0x196]) & 1u;
+    if (IsBadReadPtr(d, 0x694) || IsBadWritePtr(b + 0x15C, 7)) return;
+    input_switch_snapshot_decode(d + 0x300, b + 0x15C);
 }
 
 void patches_apply(HMODULE exe) {

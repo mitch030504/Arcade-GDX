@@ -29,9 +29,18 @@ void input_combined_pedals(float v, float rest, int invert,
  * near either endpoint to that endpoint, keep a mid-range offset. */
 float input_pedal_rest(float sample);
 
+/* Decode the live JVS player snapshot ([[0xEC3728]] + 0x300, 0x2EC bytes) into
+ * the drive-board switch bytes board+0x15C..0x162, in that order.  This is the
+ * guest's own conversion from 0x5F63C0 (0x5F69EA): every field is a setne
+ * boolean (non-zero byte -> 1), and +0x15C is the OR of snapshot +0x195/+0x196.
+ * Index: 0=+15C(item), 1=+15D, 2=+15E(Test), 3=+15F(Service), 4=+160(up),
+ * 5=+161(down), 6=+162(enter). */
+void input_switch_snapshot_decode(const unsigned char *snap, unsigned char out[7]);
+
 /* Timed key pulses ("time:key[:duration],..."), used to walk the Test Mode
- * menu: entering it needs Test held for ~6 s, and the menu cannot be operated
- * until it is released, so the presses after it must be scripted by time. */
+ * menu.  Test is held through navigation (the menu consumes select/enter edge
+ * bytes while Test is held); releasing Test triggers the guest exit path and
+ * saves the record, so the presses must be scripted by time. */
 typedef struct {
     unsigned long at_ms;   /* start, ms after the schedule origin */
     unsigned long len_ms;  /* held length; 0 = until the end */

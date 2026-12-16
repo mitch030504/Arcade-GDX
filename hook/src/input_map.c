@@ -168,3 +168,15 @@ int input_schedule_active(const input_pulse *p, int n, int action, unsigned long
     }
     return 0;
 }
+
+void input_switch_snapshot_decode(const unsigned char *snap, unsigned char out[7])
+{
+    if (!snap || !out) return;
+    out[0] = (unsigned char)((snap[0x195] != 0) || (snap[0x196] != 0));
+    out[1] = (unsigned char)(snap[0x199] != 0);
+    out[2] = (unsigned char)(snap[0x187] != 0);
+    out[3] = (unsigned char)(snap[0x18C] != 0);
+    out[4] = (unsigned char)(snap[0x18D] != 0);
+    out[5] = (unsigned char)(snap[0x18E] != 0);
+    out[6] = (unsigned char)(snap[0x191] != 0);
+}

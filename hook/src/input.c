@@ -591,9 +591,11 @@ void input_poll(input_state *s) {
         else if (!(test_hold_len > 0)) on[A_TEST] = 1;
     }
     // MKDX_TEST_KEYS_AT_MS="tempo:tecla[:duracao],..." (ou [Test] KeysAtMs no
-    // mkdxhook.ini): pulsa acoes depois da entrada no Test Mode. Entrar exige
-    // segurar Teste ~6 s, e o menu so aceita comandos depois de soltar, por isso
-    // cada passo e agendado por tempo em vez de uma tecla segurada.
+    // mkdxhook.ini): pulsa acoes com o Test Mode aberto. Entrar exige segurar
+    // Teste ~6 s; o menu le os bytes de borda das setas/enter enquanto Teste
+    // continua pressionado e sai quando Teste e solto (o destrutor salva o
+    // registro). Por isso os passos sao pulsos curtos por tempo (150-300 ms;
+    // segurar ~20 quadros dispara auto-repeat) e o Teste fica preso ate o fim.
     static input_pulse key_pulses[32];
     static int n_key_pulses = -1;
     static const char *const key_names[] = { "up", "down", "left", "right", "enter", "test", "service",

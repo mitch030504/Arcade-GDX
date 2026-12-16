@@ -95,27 +95,19 @@ _seq_stub:
 
     .globl _tm_switch_hook
     .globl _tm_switch_tramp
-    .globl _tm_switch_board
 # 0x5F9190: EAX = board, stack [ret, float dt], ret 4. Refresh the cabinet
-# switch copy from the live JVS snapshot before the original rebuilds the word.
+# switch copy from the live JVS snapshot before the original reads the fields
+# and rebuilds the 7-bit word.  pusha/popa keep the stack and every register
+# (code and this in EAX) unchanged for the original body.
 _tm_switch_hook:
-    mov %eax, _tm_switch_board
-    pop %eax                 # caller return address
-    pop %ecx                 # dt argument
-    push %eax                # restore [dt, caller_ret] after putting a dummy
-    push %ecx                # return address for the original
-    pushl $_tm_switch_post   # return address of our post-hook
-    mov _tm_switch_board, %eax
-    jmp *_tm_switch_tramp
-_tm_switch_post:
     pushfl
     pusha
-    push _tm_switch_board
+    push %eax
     call _tm_switch_refresh
     add $4, %esp
     popa
     popfl
-    ret
+    jmp *_tm_switch_tramp
 
     .globl _tm_no_vendor_hook
     .globl _tm_no_vendor_tramp

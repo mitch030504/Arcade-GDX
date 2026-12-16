@@ -127,12 +127,20 @@ To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; nav
 (or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F2. Change them in
 **Controls & Banapass** (`ArcadeGDX --config`).
 
+Keep **Test** held while navigating the operator pages; releasing it closes the menu and writes the
+record (the guest triggers its exit path on Test release, after the 8-poll debounce). The menu
+consumes the select/enter edges while Test is still down.
+
 The operator pages can be walked automatically: `[Test] KeysAtMs` in `mkdxhook.ini` (or the
 `MKDX_TEST_KEYS_AT_MS` environment variable, which wins) takes `time:key[:duration]` steps in
-milliseconds after the game starts, for example `165000:down,170000:up,175000:enter`. Keys are
-`up down left right enter test service item start coin card mario b1 b2 b3`; each is held 150 ms
-unless a duration is given (`0` holds it to the end). The Test key itself can be scripted too, so
-entry and the presses after it (the menu only accepts input once Test is released) fit in one line.
+milliseconds after the game starts. Hold Test for the whole walk and let it end to exit/save, and
+use short 150-300 ms key pulses (the menu auto-repeats a direction held for about 20 frames), for
+example:
+`140000:test:30000,150000:down:250,153000:enter:250,158000:down:250,160000:enter:250,162000:up:250,164000:enter:250`.
+Keys are `up down left right enter test service item start coin card mario b1 b2 b3`; each is held
+150 ms unless a duration is given (`0` holds it to the end). On the Game page the cursor starts on
+`戻る` (row 5): one `down` wraps to row 0 (cabinet ID), `enter` starts editing, `up`/`down` changes
+the value, and `enter` confirms, saves and returns to the list.
 
 ### Test Mode record (operator settings)
 
