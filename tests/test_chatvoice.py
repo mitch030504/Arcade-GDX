@@ -55,6 +55,65 @@ class FakeCodec:
         return [7] * FRAME_SAMPLES
 
 
+class FakeFecCodec(FakeCodec):
+    """Fake codec that also supports FEC and PLC, marking their output.
+
+    Normal decode returns ``[seq] * 4`` (the payload starts with the 2-byte
+    sequence number), FEC returns ``[-2] * 4`` and concealment ``[-1] * 4`` so
+    a test can tell which recovery path produced a frame.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.decoded = []
+        self.fec_calls = []
+        self.conceal_calls = 0
+
+    def decode(self, packet):
+        self.decode_calls += 1
+        self.decoded.append(bytes(packet))
+        return [int.from_bytes(packet[:4], "big")] * 4
+
+    def decode_fec(self, packet):
+        self.fec_calls.append(bytes(packet))
+        return [-2] * 4
+
+    def conceal(self):
+        self.conceal_calls += 1
+        return [-1] * 4
+
+
+class JitterHarness:
+    """Drive ``VoiceSession.receive_packet`` with an explicit clock."""
+
+    def __init__(self, codec=None, **kwargs):
+        self.codec = codec if codec is not None else FakeFecCodec()
+        self.voice = VoiceSession(VoiceMode.LISTEN, codec=self.codec, **kwargs)
+        self.out = []
+        self.t = 0.0
+
+    def send(self, seq, at=None, slot=1, payload=None):
+        at = self.t if at is None else at
+        self.t = max(self.t, at)
+        payload = payload if payload is not None else \
+            (seq & 0xFFFFFFFF).to_bytes(4, "big") + b"!"
+        frames = self.voice.receive_packet(slot, seq, payload, now=at)
+        self.out.extend(frames)
+        return frames
+
+    def tick(self, at=None):
+        at = self.t if at is None else at
+        self.t = max(self.t, at)
+        for _slot, pcm in self.voice.tick(at):
+            self.out.append(pcm)
+
+    def flush(self, extra=0.5):
+        self.tick(self.t + extra)
+
+    def seqs(self):
+        return [frame[0] for frame in self.out if frame]
+
+
 def _wait(predicate, timeout=5.0, interval=0.02):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -291,6 +350,166 @@ class VoiceSessionTests(unittest.TestCase):
             encode_mkxv(0, 0, b"")
 
 
+class JitterBufferTests(unittest.TestCase):
+    """Receive-path jitter buffering, FEC lookahead and PLC accounting."""
+
+    def test_in_order_plays_every_frame_once_in_order(self):
+        h = JitterHarness()
+        for seq in range(20):
+            h.send(seq, at=seq * 0.02)
+        h.flush()
+        self.assertEqual(h.seqs(), list(range(20)))
+        stats = h.voice.stats()
+        self.assertEqual(stats.frames_concealed, 0)
+        self.assertEqual(stats.frames_fec, 0)
+        self.assertEqual(stats.frames_late, 0)
+        self.assertEqual(stats.frames_duplicate, 0)
+        self.assertEqual(stats.jitter_delay_ms, 40.0)    # two-frame pre-roll
+
+    def test_reordered_pairs_are_played_in_sequence_order(self):
+        h = JitterHarness()
+        t = 0.0
+        for pair in range(10):
+            first, second = pair * 2, pair * 2 + 1
+            h.send(second, at=t)          # next frame arrives first
+            h.send(first, at=t + 0.001)   # previous frame arrives late
+            t += 0.02
+        h.flush()
+        self.assertEqual(h.seqs(), list(range(20)))
+        self.assertEqual(h.voice.stats().frames_late, 0)
+
+    def test_lost_packet_uses_fec_from_next_packet(self):
+        h = JitterHarness()
+        for seq in (0, 1, 2, 4):
+            h.send(seq, at=seq * 0.02)
+        h.tick(0.10)
+        h.tick(0.12)
+        self.assertEqual(h.codec.fec_calls,
+                         [(4).to_bytes(4, "big") + b"!"])
+        self.assertEqual(h.seqs(), [0, 1, 2, -2, 4])
+        # The FEC packet itself is still decoded normally afterwards.
+        self.assertIn((4).to_bytes(4, "big") + b"!", h.codec.decoded)
+
+    def test_lost_packet_without_next_packet_uses_plc(self):
+        h = JitterHarness()
+        for seq in (0, 1, 10):
+            h.send(seq, at=seq * 0.02)
+        h.tick(0.30)
+        self.assertEqual(h.codec.conceal_calls, 5)   # max_conceal, then skip
+        self.assertEqual(h.codec.fec_calls, [])
+        self.assertIn(-1, h.seqs())
+
+    def test_duplicate_and_late_accounting(self):
+        h = JitterHarness()
+        h.send(0, at=0.0)
+        h.send(0, at=0.005)                 # duplicate while still buffered
+        h.flush()
+        h.send(0, at=h.t)                   # now far too late
+        stats = h.voice.stats()
+        self.assertEqual(stats.frames_duplicate, 1)
+        self.assertEqual(stats.frames_late, 1)
+        self.assertEqual(h.seqs(), [0])
+
+    def test_burst_loss_is_bounded_and_skips_ahead(self):
+        h = JitterHarness()
+        h.send(0, at=0.0)
+        h.send(1, at=0.02)
+        h.send(20, at=0.04)                 # 18-frame outage
+        h.send(21, at=0.06)
+        h.flush(1.0)
+        h.flush(0.2)
+        stats = h.voice.stats()
+        self.assertEqual(stats.frames_concealed, 5)   # max_conceal
+        self.assertEqual(stats.frames_skipped, 13)    # 7 -> 20
+        self.assertEqual(h.seqs()[:2], [0, 1])
+        self.assertIn(20, h.seqs())
+        self.assertIn(21, h.seqs())
+
+    def test_jitter_target_adapts_up_then_down(self):
+        h = JitterHarness()
+        t = 0.0
+        for seq in range(200):
+            delay = 0.04 if seq % 2 else 0.0
+            h.send(seq, at=t + delay)
+            t += 0.02
+        high_target = h.voice.stats().jitter_target_ms
+        high_delay = h.voice.stats().jitter_delay_ms
+        self.assertGreater(high_target, 45.0)
+        self.assertGreater(high_delay, 45.0)
+        t += 1.0                             # idle: next spurt may re-converge
+        for seq in range(200, 500):
+            h.send(seq, at=t)
+            t += 0.02
+        h.flush()
+        low_target = h.voice.stats().jitter_target_ms
+        low_delay = h.voice.stats().jitter_delay_ms
+        self.assertLess(low_target, high_target)
+        self.assertLess(low_delay, high_delay)
+        self.assertGreaterEqual(low_delay, 40.0)
+
+    def test_clean_stream_no_regression(self):
+        h = JitterHarness()
+        for seq in range(300):
+            h.send(seq, at=seq * 0.02)
+        h.flush()
+        self.assertEqual(h.seqs(), list(range(300)))
+        stats = h.voice.stats()
+        self.assertEqual(stats.frames_concealed, 0)
+        self.assertEqual(stats.frames_fec, 0)
+        self.assertEqual(stats.frames_late, 0)
+        self.assertEqual(stats.frames_duplicate, 0)
+        self.assertEqual(stats.frames_overflow, 0)
+        self.assertLessEqual(stats.jitter_max_depth, 4)   # 40 ms target + slack
+
+    def test_overflow_is_bounded(self):
+        h = JitterHarness(jitter_max_packets=4)
+        for seq in range(10):
+            h.send(seq, at=0.0)
+        stats = h.voice.stats()
+        self.assertLessEqual(stats.jitter_max_depth, 4)
+        self.assertGreaterEqual(stats.frames_overflow, 6)
+
+    def test_sequence_wraparound(self):
+        h = JitterHarness()
+        start = 0xFFFFFFFE
+        for index in range(4):
+            h.send((start + index) & 0xFFFFFFFF, at=index * 0.02)
+        h.flush()
+        self.assertEqual(h.seqs(),
+                         [0xFFFFFFFE, 0xFFFFFFFF, 0, 1])
+        self.assertEqual(h.voice.stats().frames_late, 0)
+
+    def test_streams_are_per_slot(self):
+        h = JitterHarness()
+        for index in range(5):
+            h.send(index, at=index * 0.02, slot=1)
+            h.send(100 + index, at=index * 0.02 + 0.001, slot=2)
+        h.flush()
+        self.assertEqual(h.voice.stats().jitter_streams, 2)
+        seqs = h.seqs()
+        self.assertEqual([s for s in seqs if s < 100], [0, 1, 2, 3, 4])
+        self.assertEqual([s for s in seqs if s >= 100], [100, 101, 102, 103, 104])
+
+    def test_malformed_payload_never_buffered(self):
+        h = JitterHarness()
+        self.assertEqual(h.voice.receive_packet(1, 0, b"", now=0.0), [])
+        self.assertEqual(h.voice.receive_packet(1, 1, b"x" * 1501, now=0.0), [])
+        self.assertEqual(h.voice.stats().frames_dropped, 2)
+        self.assertEqual(h.voice.stats().jitter_streams, 0)
+
+    def test_summary_exposes_jitter_and_concealment_counters(self):
+        h = JitterHarness()
+        h.send(0, at=0.0)
+        h.send(1, at=0.02)
+        h.send(4, at=0.04)                  # two holes, FEC from 4 for seq 2
+        h.tick(0.12)
+        text = h.voice.summary()
+        self.assertIn("jbuf=", text)
+        self.assertIn("fec:", text)
+        self.assertIn("plc:", text)
+        self.assertIn("target:", text)
+
+
 class OpusRealTests(unittest.TestCase):
     def setUp(self):
         self.codec = OpusCodec()
@@ -311,6 +530,81 @@ class OpusRealTests(unittest.TestCase):
         self.assertEqual(len(decoded), FRAME_SAMPLES)
         self.assertGreater(voice.stats().peak_rms, 0.005)
         self.assertIsNone(voice.decode_packet(b"\xff" * 32 + b"junk"))
+
+    @unittest.skipUnless(OpusCodec().available(), "libopus not present")
+    def test_real_opus_conceal_and_fec_decode(self):
+        samples, _ = tone_frame(0.0)
+        packet = self.codec.encode(samples)
+        self.assertIsNotNone(packet)
+        concealed = self.codec.conceal()
+        self.assertIsNotNone(concealed)
+        self.assertEqual(len(concealed), FRAME_SAMPLES)
+        recovered = self.codec.decode_fec(packet)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(len(recovered), FRAME_SAMPLES)
+        # The FEC call must not consume the packet: it still decodes.
+        self.assertEqual(len(self.codec.decode(packet)), FRAME_SAMPLES)
+
+    @unittest.skipUnless(OpusCodec().available(), "libopus not present")
+    def test_real_opus_receive_path_with_loss(self):
+        voice = VoiceSession(VoiceMode.LISTEN, codec=self.codec)
+        packets = {}
+        phase = 0.0
+        for seq in range(12):
+            samples, phase = tone_frame(phase)
+            packets[seq] = self.codec.encode(samples)
+        played = []
+        t = 0.0
+        for seq in range(12):
+            if seq == 4:                   # lost: no arrival at all
+                continue
+            t = seq * 0.02
+            played.extend(voice.receive_packet(1, seq, packets[seq], now=t))
+        for step in range(40):             # let the 50 ms helper timer run
+            t += 0.05
+            played.extend(pcm for _slot, pcm in voice.tick(t))
+        self.assertEqual(len(played), 12)  # every slot, loss concealed
+        for pcm in played:
+            self.assertEqual(len(pcm), FRAME_SAMPLES)
+        stats = voice.stats()
+        self.assertEqual(stats.frames_received, 11)
+        self.assertGreaterEqual(stats.frames_fec + stats.frames_concealed, 1)
+        self.assertEqual(stats.frames_late, 0)
+        self.assertEqual(stats.frames_duplicate, 0)
+
+    @unittest.skipUnless(OpusCodec().available(), "libopus not present")
+    def test_real_opus_clean_receive_path_matches_direct_decode(self):
+        second = OpusCodec()
+        self.addCleanup(second.close)
+        source = []
+        packets = []
+        phase = 0.0
+        for _seq in range(25):
+            samples, phase = tone_frame(phase, freq=220.0)
+            source.extend(samples)
+            packets.append(self.codec.encode(samples))
+        direct = []
+        for packet in packets:
+            direct.extend(second.decode(packet))
+        voice = VoiceSession(VoiceMode.LISTEN, codec=self.codec)
+        out = []
+        t = 0.0
+        for seq, packet in enumerate(packets):
+            t = seq * 0.02
+            out.extend(voice.receive_packet(1, seq, packet, now=t))
+        for _step in range(20):
+            t += 0.05
+            out.extend(pcm for _slot, pcm in voice.tick(t))
+        flat = [value for pcm in out for value in pcm]
+        self.assertEqual(len(flat), len(source))
+        # With no impairment the buffered path must reproduce the direct
+        # arrival-order decode exactly (no drops, no FEC, no concealment).
+        self.assertEqual(flat, direct)
+        stats = voice.stats()
+        self.assertEqual(stats.frames_concealed, 0)
+        self.assertEqual(stats.frames_fec, 0)
+        self.assertEqual(stats.frames_late, 0)
+        self.assertEqual(stats.frames_duplicate, 0)
 
     @unittest.skipUnless(OpusCodec().available(), "libopus not present")
     def test_loopback_function(self):
@@ -685,13 +979,22 @@ class HubCoreTests(unittest.TestCase):
             self.assertEqual(len(fake.sent_voice), 1)
 
             # Inbound voice: decoded and played in ptt mode; in off mode it
-            # is still decoded (counters) but never played.
+            # is still decoded (counters) but never played.  The jitter buffer
+            # releases frames on the helper timer, so pump `tick` a bit ahead.
+            def pump(predicate):
+                for _ in range(100):
+                    core.tick(time.monotonic() + 0.1)
+                    if predicate():
+                        return True
+                    time.sleep(0.02)
+                return predicate()
+
             hub.on_voice(1, encode_mkxv(0, 1, b"FAKEOPUSxx"))
-            self.assertTrue(_wait(lambda: len(played) == 1))
+            self.assertTrue(pump(lambda: len(played) == 1))
             self.assertEqual(core.voice.stats().frames_played, 1)
             core.voice.set_mode(VoiceMode.OFF)
             hub.on_voice(1, encode_mkxv(1, 1, b"FAKEOPUSyy"))
-            self.assertTrue(_wait(
+            self.assertTrue(pump(
                 lambda: core.voice.stats().frames_decoded >= 2))
             self.assertEqual(len(played), 1)
         finally:

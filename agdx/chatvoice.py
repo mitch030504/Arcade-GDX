@@ -717,20 +717,27 @@ class ChatVoiceClientCore:
     def _receive_voice(self, slot: int, hex_data: str) -> None:
         try:
             mkxv = bytes.fromhex(hex_data)
-            _seq, _wire_slot, payload = parse_mkxv(mkxv)
+            seq, _wire_slot, payload = parse_mkxv(mkxv)
         except (ValueError, TypeError):
             self.voice.note_dropped("bad-mkxv")
             self._changed()
             return
-        pcm = self.voice.decode_packet(payload)
-        if pcm is not None and self.voice.wants_playback() \
-                and self._on_pcm is not None:
+        self._deliver_voice(
+            slot, self.voice.receive_packet(slot, seq, payload))
+        self._changed()
+
+    def _deliver_voice(self, slot: int, frames) -> None:
+        """Hand decoded frames to the playback callback (the Qt sink queues
+        them; without a sink they are dropped after counting)."""
+        for pcm in frames:
+            if not pcm or not self.voice.wants_playback() \
+                    or self._on_pcm is None:
+                continue
             try:
                 if self._on_pcm(slot, pcm):
                     self.voice.note_played()
             except Exception as exc:  # noqa: BLE001 - audio must not kill chat
                 self.voice.note_dropped(f"playback: {exc}")
-        self._changed()
 
     # -- input (called by the window) ----------------------------------------------
 
@@ -780,6 +787,8 @@ class ChatVoiceClientCore:
 
     def tick(self, now: float) -> None:
         self.overlay.tick(now)
+        for slot, pcm in self.voice.tick(now):
+            self._deliver_voice(slot, [pcm])
 
     def status_text(self) -> str:
         return f"{self.overlay.status_line()} | voice {self.voice.summary()}"

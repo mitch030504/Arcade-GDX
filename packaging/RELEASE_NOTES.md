@@ -166,6 +166,26 @@ Linux needs `wine`, `winetricks` and `cabextract` (`gamescope` optional). Window
   duplicate Cabinet IDs. Direct LAN needs each seat IP on its NIC and UDP 20199/20100 open
   between cabinets; `OnlineMatching` stays off for this shape.
 
+### Voice quality: jitter buffer and packet-loss concealment (next release, fork)
+- **Adaptive jitter buffer on the voice receive path**: incoming `MKXV` Opus frames are
+  held per sender and played in sequence order instead of arrival order. The target delay
+  follows the measured arrival jitter (`margin + 2 x jitter`, clamped to 40-200 ms), grows
+  when the network gets jittery, shrinks again after a hole-free stretch, and is bounded in
+  memory (16 frames per sender, 8 senders, oldest dropped on overflow). Late, duplicate,
+  overflow, skip, FEC and concealment frames are counted and shown in the helper's voice
+  status line (`jbuf=late:... fec:... plc:... delay:... target:...`).
+- **Opus FEC and PLC decoding**: a lost frame is reconstructed from the next packet's
+  in-band FEC when that packet is already buffered, and otherwise from the decoder's
+  packet-loss concealment (`opus_decode` with a NULL packet); the FEC packet itself is
+  still decoded normally afterwards. The `MKXV` wire format is unchanged.
+- **Measured effect** (offline equivalent of the 2026-12-16 audio-quality harness over
+  synthesized 48 kHz speech, same 200 ms windowed correlation): 10 % loss 0.21 -> 0.91,
+  60 ms jitter 0.49 -> 0.93, adjacent-pair reorder 0.42 -> 0.93, clean audio unchanged
+  (0.93). Tradeoff: +40 ms playout delay in the clean case, adapting to ~61 ms under
+  60 ms jitter (the previous path added none). Design and tuning:
+  `docs/voice-jitter-buffer.md`; tests: `tests/test_chatvoice.py`
+  (`JitterBufferTests`, real-libopus receive tests).
+
 ### Video: configurable render/back-buffer resolution (next release, fork)
 - **`[Video] CustomResolution`** (default `1360x768`, editable in **Controls & Banapass → Video**)
   chooses the back-buffer/swap-chain size as `WIDTHxHEIGHT`, e.g. `1920x1080` or `2560x1440`.

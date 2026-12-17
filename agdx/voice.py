@@ -6,8 +6,9 @@ The guest has no voice protocol, so the host owns the whole path:
   Opus 24 kbit/s (in-band FEC, 10 % loss hint) ->
   UDP ``MKXV`` datagrams to each peer's voice port, or the same bytes inside
   the GN relay's ``VOICE`` tunnel (``agdx/world_gn.py``) ->
-  Opus decode -> playback (Qt sink in the overlay helper, or counter-only)
-  -> dropped
+  per-sender adaptive jitter buffer (sequence-ordered playout) ->
+  Opus decode (in-band FEC for a lost frame, PLC on true loss) ->
+  playback (Qt sink in the overlay helper, or counter-only) -> dropped
 
 Direct datagram (ours, not a guest or TeknoParrot packet)::
 
@@ -42,6 +43,8 @@ import ctypes
 import enum
 import math
 import struct
+import threading
+import time
 from dataclasses import dataclass
 
 SAMPLE_RATE = 48000
@@ -50,6 +53,22 @@ FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 960
 BITRATE = 24000
 MAX_PACKET = 1500
 ENCODE_BUFFER = 512
+
+# Adaptive jitter buffer defaults (per sender stream).  The target playout
+# delay is ``margin + gain * observed jitter`` clamped to [min, max]; memory is
+# bounded by ``max_packets`` frames and ``max_streams`` senders.
+JB_MIN_DELAY_MS = 40.0
+JB_MAX_DELAY_MS = 200.0
+JB_MAX_PACKETS = 16
+JB_MAX_STREAMS = 8
+JB_JITTER_GAIN = 2.0
+JB_MARGIN_MS = 20.0
+JB_MAX_CONCEAL = 5        # 100 ms of PLC before skipping ahead
+JB_RESET_GAP = 100        # sequence jump treated as a stream restart
+JB_IDLE_RESET_S = 0.25    # silence longer than this starts a new talk spurt
+JB_JITTER_ALPHA = 1.0 / 16.0
+JB_SHRINK_AFTER = 50      # frames without a hole before reducing delay
+JB_SHRINK_STEP_MS = 20.0
 
 MKXV_MAGIC = b"MKXV"
 MKXV_VERSION = 1
@@ -205,16 +224,32 @@ class OpusCodec:
             raise ValueError("encode: " + self._strerror(n))
         return bytes(out[:n])
 
-    def decode(self, packet: bytes) -> list[int] | None:
+    def _decode(self, packet: bytes | None, *, fec: bool) -> list[int] | None:
         if not self.available_flag:
             return None
-        buf = (ctypes.c_ubyte * len(packet))(*packet)
+        if packet:
+            buf = (ctypes.c_ubyte * len(packet))(*packet)
+            data, length = buf, len(packet)
+        else:
+            data, length = None, 0          # NULL: packet-loss concealment
         out = (ctypes.c_int16 * FRAME_SAMPLES)()
-        n = self._lib.opus_decode(self._decoder, buf, len(packet),
-                                  out, FRAME_SAMPLES, 0)
+        n = self._lib.opus_decode(self._decoder, data, length,
+                                  out, FRAME_SAMPLES, 1 if fec else 0)
         if n <= 0:
             raise ValueError("decode: " + self._strerror(n))
         return list(out[:n])
+
+    def decode(self, packet: bytes) -> list[int] | None:
+        return self._decode(packet, fec=False)
+
+    def decode_fec(self, packet: bytes) -> list[int] | None:
+        """Decode the in-band FEC copy of the *previous* frame carried by
+        ``packet``; the caller must still decode ``packet`` normally after."""
+        return self._decode(packet, fec=True)
+
+    def conceal(self) -> list[int] | None:
+        """Packet-loss concealment: let the decoder extrapolate one frame."""
+        return self._decode(None, fec=False)
 
     def close(self) -> None:
         if self._lib is not None and self._encoder:
@@ -251,6 +286,274 @@ def tone_frame(phase: float, count: int = FRAME_SAMPLES,
     return samples, phase
 
 
+# -- adaptive jitter buffer --------------------------------------------------
+
+_SEQ_MOD = 0x100000000
+_SEQ_HALF = 0x80000000
+
+
+def seq_distance(a: int, b: int) -> int:
+    """Signed 32-bit sequence distance ``a - b`` (wrap-aware)."""
+    d = (int(a) - int(b)) % _SEQ_MOD
+    return d - _SEQ_MOD if d >= _SEQ_HALF else d
+
+
+@dataclass
+class JitterStats:
+    packets: int = 0       # accepted into the buffer
+    played: int = 0        # frames released from real packets
+    concealed: int = 0     # hole frames synthesized by PLC
+    fec: int = 0           # hole frames recovered from the next packet's FEC
+    late: int = 0          # arrived after their playout slot had passed
+    duplicate: int = 0
+    overflow: int = 0      # dropped because the buffer was full
+    skipped: int = 0       # sequence numbers abandoned on a long gap
+    resets: int = 0        # stream restarts (idle gap / huge sequence jump)
+    expanded: int = 0      # mid-spurt delay increases
+    contracted: int = 0    # mid-spurt delay decreases
+    depth: int = 0
+    max_depth: int = 0
+    jitter_ms: float = 0.0
+    target_ms: float = 0.0
+    delay_ms: float = 0.0
+
+
+@dataclass
+class PlayoutFrame:
+    """One 20 ms slot released by the jitter buffer.
+
+    ``packet`` is the Opus payload to decode normally.  On a hole it is None:
+    ``fec_packet`` carries the next packet when it is buffered (its in-band FEC
+    can reconstruct the missing frame, and it must still be decoded normally
+    afterwards); otherwise the decoder should run packet-loss concealment.
+    """
+    seq: int
+    packet: bytes | None = None
+    fec_packet: bytes | None = None
+
+
+class JitterBuffer:
+    """Bounded adaptive jitter buffer for one sender's Opus stream.
+
+    Packets are stored by 32-bit sequence number and released for playout on a
+    sequence-ordered clock.  The target playout delay tracks the observed
+    arrival jitter (EWMA of |arrival - expected arrival|)::
+
+        target = margin + gain * jitter,  clamped to [min_delay, max_delay]
+
+    Within a talk spurt the applied delay only grows (shrinking immediately
+    would cut audio); it shrinks one frame at a time after a hole-free stretch,
+    and re-converges at the next spurt.  A hole with later packets buffered is
+    released as a concealment slot (FEC lookahead or PLC); after
+    ``max_conceal`` consecutive holes the buffer skips to the next buffered
+    packet.  Memory is bounded by ``max_packets``: a full buffer drops its
+    oldest frame and advances playout instead of growing without limit.
+    """
+
+    def __init__(self, *, frame_ms: int = FRAME_MS,
+                 min_delay_ms: float = JB_MIN_DELAY_MS,
+                 max_delay_ms: float = JB_MAX_DELAY_MS,
+                 max_packets: int = JB_MAX_PACKETS,
+                 jitter_gain: float = JB_JITTER_GAIN,
+                 margin_ms: float = JB_MARGIN_MS,
+                 max_conceal: int = JB_MAX_CONCEAL,
+                 reset_gap: int = JB_RESET_GAP,
+                 idle_reset_s: float = JB_IDLE_RESET_S,
+                 jitter_alpha: float = JB_JITTER_ALPHA,
+                 shrink_after: int = JB_SHRINK_AFTER,
+                 shrink_step_ms: float = JB_SHRINK_STEP_MS):
+        self.frame_ms = int(frame_ms)
+        self.frame_s = self.frame_ms / 1000.0
+        self.min_delay_ms = float(min_delay_ms)
+        self.max_delay_ms = max(self.min_delay_ms, float(max_delay_ms))
+        self.max_packets = max(1, int(max_packets))
+        self.jitter_gain = float(jitter_gain)
+        self.margin_ms = float(margin_ms)
+        self.max_conceal = max(0, int(max_conceal))
+        self.reset_gap = max(1, int(reset_gap))
+        self.idle_reset_s = float(idle_reset_s)
+        self.jitter_alpha = float(jitter_alpha)
+        self.shrink_after = max(1, int(shrink_after))
+        self.shrink_step_ms = float(shrink_step_ms)
+        self.stats = JitterStats()
+        self.last_arrival = 0.0
+        self._packets: dict[int, bytes] = {}
+        self._next: int | None = None
+        self._origin_seq = 0
+        self._origin_time = 0.0
+        self._last_seq: int | None = None
+        self._last_arrival: float | None = None
+        self._jitter_ms = 0.0
+        self._target_ms = self.min_delay_ms
+        self._delay_ms = self.min_delay_ms
+        self._conceal_run = 0
+        self._frames_since_hole = 0
+        self._emitted = 0
+
+    # -- clock / delay ------------------------------------------------------
+
+    def _due(self, seq: int) -> float:
+        return (self._origin_time
+                + seq_distance(seq, self._origin_seq) * self.frame_s)
+
+    def _sync_stats(self) -> None:
+        self.stats.jitter_ms = round(self._jitter_ms, 2)
+        self.stats.target_ms = round(self._target_ms, 2)
+        self.stats.delay_ms = round(self._delay_ms, 2)
+
+    def _update_target(self) -> None:
+        self._target_ms = min(
+            self.max_delay_ms,
+            max(self.min_delay_ms,
+                self.margin_ms + self.jitter_gain * self._jitter_ms))
+        self._sync_stats()
+
+    def _note_deviation(self, dev_s: float) -> None:
+        dev_ms = min(abs(dev_s) * 1000.0, 250.0)
+        self._jitter_ms += self.jitter_alpha * (dev_ms - self._jitter_ms)
+
+    # -- stream lifecycle ----------------------------------------------------
+
+    def _anchor(self, seq: int, now: float, *, restart: bool) -> None:
+        if restart:
+            self._packets.clear()
+            self.stats.resets += 1
+            self.stats.depth = 0
+            self._delay_ms = self._target_ms   # a spurt may re-converge
+        self._next = seq
+        self._origin_seq = seq
+        self._origin_time = now + self._delay_ms / 1000.0
+        self._last_seq = seq
+        self._last_arrival = now
+        self._conceal_run = 0
+        self._frames_since_hole = 0
+        self._emitted = 0
+        self._sync_stats()
+
+    # -- arrival path --------------------------------------------------------
+
+    def push(self, seq: int, payload: bytes, now: float) -> None:
+        seq &= 0xFFFFFFFF
+        now = float(now)
+        self.last_arrival = now
+        if self._next is None:
+            self._anchor(seq, now, restart=False)
+            self._insert(seq, payload)
+            return
+        if seq_distance(seq, self._next) < 0:
+            back = seq_distance(self._next, seq)
+            if self._emitted == 0 and back <= self.max_conceal:
+                # Reordering during the pre-roll: the older frame arrived
+                # first, so extend the stream backwards without replaying.
+                self._next = seq
+                self._origin_seq = seq
+                self._origin_time -= back * self.frame_s
+            else:
+                self.stats.late += 1
+                return
+        elif seq in self._packets:
+            self.stats.duplicate += 1
+            return
+        elif self._last_arrival is not None \
+                and now - self._last_arrival > self.idle_reset_s:
+            self._anchor(seq, now, restart=True)       # new talk spurt
+        elif seq_distance(seq, self._next) > self.reset_gap:
+            # sender restart / long outage
+            self._anchor(seq, now, restart=True)
+        self._track_jitter(seq, now)
+        self._update_target()
+        if self._target_ms > self._delay_ms + 5.0:
+            self._origin_time += (self._target_ms - self._delay_ms) / 1000.0
+            self._delay_ms = self._target_ms
+            self.stats.expanded += 1
+            self._sync_stats()
+        self._insert(seq, payload)
+
+    def _track_jitter(self, seq: int, now: float) -> None:
+        last_seq, last_arrival = self._last_seq, self._last_arrival
+        if last_seq is None or last_arrival is None:
+            return
+        delta = seq_distance(seq, last_seq)
+        if abs(delta) > self.reset_gap:
+            return
+        self._note_deviation(now - (last_arrival + delta * self.frame_s))
+        if delta > 0:                    # keep the reference at the newest seq
+            self._last_seq = seq
+            self._last_arrival = now
+
+    def _insert(self, seq: int, payload: bytes) -> None:
+        self._packets[seq] = payload
+        self.stats.packets += 1
+        while len(self._packets) > self.max_packets:
+            oldest = min(self._packets,
+                         key=lambda s: seq_distance(s, self._next))
+            del self._packets[oldest]
+            self.stats.overflow += 1
+            if oldest == self._next:
+                self._next = (self._next + 1) & 0xFFFFFFFF
+                self.stats.skipped += 1
+        self.stats.depth = len(self._packets)
+        self.stats.max_depth = max(self.stats.max_depth, self.stats.depth)
+
+    # -- playout path --------------------------------------------------------
+
+    def pop_due(self, now: float) -> list[PlayoutFrame]:
+        now = float(now)
+        out: list[PlayoutFrame] = []
+        if self._next is None:
+            return out
+        while now + 1e-9 >= self._due(self._next):
+            if self._next in self._packets:
+                out.append(PlayoutFrame(self._next,
+                                        packet=self._packets.pop(self._next)))
+                self.stats.played += 1
+                self._conceal_run = 0
+                self._frames_since_hole += 1
+                self._emitted += 1
+                self._next = (self._next + 1) & 0xFFFFFFFF
+                continue
+            if not self._packets:
+                break
+            if self._conceal_run >= self.max_conceal:
+                lowest = min(self._packets,
+                             key=lambda s: seq_distance(s, self._next))
+                self.stats.skipped += seq_distance(lowest, self._next)
+                self._next = lowest
+                self._origin_seq = lowest
+                self._origin_time = now + self._delay_ms / 1000.0
+                self._conceal_run = 0
+                continue
+            nxt = (self._next + 1) & 0xFFFFFFFF
+            out.append(PlayoutFrame(self._next,
+                                    fec_packet=self._packets.get(nxt)))
+            self._conceal_run += 1
+            self._frames_since_hole = 0
+            self._emitted += 1
+            self._next = (self._next + 1) & 0xFFFFFFFF
+        self._maybe_shrink()
+        self.stats.depth = len(self._packets)
+        return out
+
+    def _maybe_shrink(self) -> None:
+        if self._delay_ms <= self._target_ms + 10.0 \
+                or self._frames_since_hole < self.shrink_after:
+            return
+        step = min(self.shrink_step_ms, self._delay_ms - self._target_ms)
+        self._delay_ms -= step
+        self._origin_time -= step / 1000.0
+        self._frames_since_hole = 0
+        self.stats.contracted += 1
+        self._sync_stats()
+
+
+def merge_jitter_stats(total: JitterStats, part: JitterStats) -> None:
+    """Fold ``part``'s counters into ``total`` (gauges stay per stream)."""
+    for name in ("packets", "played", "concealed", "fec", "late", "duplicate",
+                 "overflow", "skipped", "resets", "expanded", "contracted"):
+        setattr(total, name, getattr(total, name) + getattr(part, name))
+    total.max_depth = max(total.max_depth, part.max_depth)
+
+
 @dataclass
 class VoiceStats:
     frames_captured: int = 0
@@ -265,6 +568,19 @@ class VoiceStats:
     last_rms: float = 0.0
     peak_rms: float = 0.0
     last_error: str = ""
+    # Jitter-buffer / concealment counters (aggregated over sender streams).
+    frames_fec: int = 0
+    frames_concealed: int = 0
+    frames_late: int = 0
+    frames_duplicate: int = 0
+    frames_overflow: int = 0
+    frames_skipped: int = 0
+    jitter_ms: float = 0.0
+    jitter_target_ms: float = 0.0
+    jitter_delay_ms: float = 0.0
+    jitter_depth: int = 0
+    jitter_max_depth: int = 0
+    jitter_streams: int = 0
 
 
 class VoiceSession:
@@ -272,7 +588,11 @@ class VoiceSession:
 
     def __init__(self, mode: VoiceMode = VoiceMode.OFF, codec=None, *,
                  ptt_key: str = "V", cycle_key: str = "F3",
-                 mute_key: str = "F4"):
+                 mute_key: str = "F4", jitter_buffer: bool = True,
+                 jitter_min_delay_ms: float = JB_MIN_DELAY_MS,
+                 jitter_max_delay_ms: float = JB_MAX_DELAY_MS,
+                 jitter_max_packets: int = JB_MAX_PACKETS,
+                 jitter_max_streams: int = JB_MAX_STREAMS):
         self._codec = codec if codec is not None else OpusCodec()
         self._own_codec = codec is None
         self._mode = mode
@@ -282,6 +602,14 @@ class VoiceSession:
         self._cycle_key = (cycle_key or "F3").upper()
         self._mute_key = (mute_key or "F4").upper()
         self._stats = VoiceStats()
+        self._jitter_enabled = bool(jitter_buffer)
+        self._jitter_min_delay_ms = float(jitter_min_delay_ms)
+        self._jitter_max_delay_ms = float(jitter_max_delay_ms)
+        self._jitter_max_packets = max(1, int(jitter_max_packets))
+        self._jitter_max_streams = max(1, int(jitter_max_streams))
+        self._streams: dict[int, JitterBuffer] = {}
+        self._retired_jitter = JitterStats()
+        self._rx_lock = threading.Lock()
 
     # -- codec --------------------------------------------------------------
 
@@ -386,26 +714,147 @@ class VoiceSession:
         self._stats.frames_encoded += 1
         return bytes(packet)
 
-    def decode_packet(self, data: bytes | None) -> list[int] | None:
-        """Decode one received Opus packet to PCM samples.  Malformed or
-        oversized packets are counted dropped and return None."""
-        if not data or len(data) > MAX_PACKET:
-            self.note_dropped("malformed")
-            return None
-        self._stats.frames_received += 1
-        self._stats.bytes_received += len(data)
+    def _decode_payload(self, data: bytes) -> list[int] | None:
         try:
             pcm = self._codec.decode(bytes(data))
-        except Exception as exc:
+        except Exception as exc:  # codec errors drop the frame, never crash
             self.note_dropped(f"decode: {exc}")
             return None
         if not pcm:
             self.note_dropped("decode")
             return None
         self._stats.frames_decoded += 1
+        self._note_pcm(pcm)
+        return list(pcm)
+
+    def decode_packet(self, data: bytes | None) -> list[int] | None:
+        """Decode one received Opus packet to PCM samples (immediate path,
+        no jitter buffering).  Malformed or oversized packets are counted
+        dropped and return None."""
+        if not data or len(data) > MAX_PACKET:
+            self.note_dropped("malformed")
+            return None
+        self._stats.frames_received += 1
+        self._stats.bytes_received += len(data)
+        return self._decode_payload(bytes(data))
+
+    def _note_pcm(self, pcm) -> None:
         self._stats.last_rms = _rms(pcm)
         self._stats.peak_rms = max(self._stats.peak_rms, self._stats.last_rms)
+
+    def _stream_for(self, slot: int) -> JitterBuffer:
+        jb = self._streams.get(slot)
+        if jb is not None:
+            return jb
+        if len(self._streams) >= self._jitter_max_streams:
+            oldest = min(self._streams,
+                         key=lambda s: self._streams[s].last_arrival)
+            merge_jitter_stats(self._retired_jitter,
+                               self._streams.pop(oldest).stats)
+        jb = JitterBuffer(min_delay_ms=self._jitter_min_delay_ms,
+                          max_delay_ms=self._jitter_max_delay_ms,
+                          max_packets=self._jitter_max_packets)
+        self._streams[slot] = jb
+        return jb
+
+    def _drain_locked(self, jb: JitterBuffer, now: float) -> list[list[int]]:
+        frames: list[list[int]] = []
+        for item in jb.pop_due(now):
+            if item.packet is not None:
+                pcm = self._decode_payload(item.packet)
+            else:
+                pcm = self._conceal(item, jb)
+            if pcm is not None:
+                frames.append(pcm)
+        return frames
+
+    def _conceal(self, item: PlayoutFrame,
+                 jb: JitterBuffer) -> list[int] | None:
+        """Recover a hole: in-band FEC from the next packet when it is
+        buffered, otherwise decoder PLC.  Returns the PCM or None.
+
+        libopus does not expose whether a packet actually carries FEC data:
+        with the flag set and none present it falls back to PLC itself, so
+        ``frames_fec`` counts the FEC path whenever the next packet was used.
+        """
+        pcm = None
+        decode_fec = getattr(self._codec, "decode_fec", None)
+        if item.fec_packet is not None and decode_fec is not None:
+            try:
+                pcm = decode_fec(item.fec_packet)
+            except Exception as exc:  # noqa: BLE001 - never kill the stream
+                self.note_dropped(f"fec: {exc}")
+            if pcm:
+                jb.stats.fec += 1
+        if pcm is None:
+            conceal = getattr(self._codec, "conceal", None)
+            if conceal is not None:
+                try:
+                    pcm = conceal()
+                except Exception as exc:  # noqa: BLE001
+                    self.note_dropped(f"plc: {exc}")
+                if pcm:
+                    jb.stats.concealed += 1
+        if pcm is None:
+            self.note_dropped("lost")
+            return None
+        self._note_pcm(pcm)
         return list(pcm)
+
+    def receive_packet(self, slot: int, seq: int, data: bytes,
+                       now: float | None = None) -> list[list[int]]:
+        """Feed one received Opus payload (with its wire sequence number)
+        through the per-sender jitter buffer and return the PCM frames due
+        for playout now -- possibly none, or several after a stall."""
+        now = time.monotonic() if now is None else float(now)
+        if not data or len(data) > MAX_PACKET:
+            self.note_dropped("malformed")
+            return []
+        self._stats.frames_received += 1
+        self._stats.bytes_received += len(data)
+        if not self._jitter_enabled:
+            pcm = self._decode_payload(bytes(data))
+            return [pcm] if pcm is not None else []
+        with self._rx_lock:
+            jb = self._stream_for(int(slot))
+            jb.push(int(seq) & 0xFFFFFFFF, bytes(data), now)
+            frames = self._drain_locked(jb, now)
+            self._absorb_jitter_stats()
+            return frames
+
+    def tick(self, now: float | None = None) -> list[tuple[int, list[int]]]:
+        """Release due frames without a new arrival (the helper's timer).
+        Returns ``(slot, pcm)`` pairs in playout order."""
+        now = time.monotonic() if now is None else float(now)
+        if not self._jitter_enabled:
+            return []
+        out: list[tuple[int, list[int]]] = []
+        with self._rx_lock:
+            for slot, jb in self._streams.items():
+                for pcm in self._drain_locked(jb, now):
+                    out.append((int(slot), pcm))
+            self._absorb_jitter_stats()
+        return out
+
+    def _absorb_jitter_stats(self) -> None:
+        total = JitterStats()
+        merge_jitter_stats(total, self._retired_jitter)
+        for jb in self._streams.values():
+            merge_jitter_stats(total, jb.stats)
+        gauges = [jb.stats for jb in self._streams.values()]
+        s = self._stats
+        s.frames_fec = total.fec
+        s.frames_concealed = total.concealed
+        s.frames_late = total.late
+        s.frames_duplicate = total.duplicate
+        s.frames_overflow = total.overflow
+        s.frames_skipped = total.skipped
+        s.jitter_ms = max((g.jitter_ms for g in gauges), default=0.0)
+        s.jitter_target_ms = max((g.target_ms for g in gauges), default=0.0)
+        s.jitter_delay_ms = max((g.delay_ms for g in gauges), default=0.0)
+        s.jitter_depth = max((g.depth for g in gauges), default=0)
+        s.jitter_max_depth = total.max_depth
+        s.jitter_streams = len(self._streams)
 
     # -- counters ------------------------------------------------------------
 
@@ -431,11 +880,17 @@ class VoiceSession:
         s = self._stats
         return ("mode=%s ptt=%s muted=%s tx=%s captured=%d encoded=%d "
                 "sent=%d received=%d decoded=%d played=%d dropped=%d "
-                "rms=%.4f peak_rms=%.4f" % (
+                "rms=%.4f peak_rms=%.4f jbuf=late:%d dup:%d overflow:%d "
+                "skipped:%d fec:%d plc:%d depth:%d/%d delay:%.0fms "
+                "target:%.0fms streams:%d" % (
                     voice_mode_name(self._mode),
                     "held" if self._ptt_held else "up",
                     "on" if self._muted else "off",
                     "on" if self.should_transmit() else "off",
                     s.frames_captured, s.frames_encoded, s.frames_sent,
                     s.frames_received, s.frames_decoded, s.frames_played,
-                    s.frames_dropped, s.last_rms, s.peak_rms))
+                    s.frames_dropped, s.last_rms, s.peak_rms,
+                    s.frames_late, s.frames_duplicate, s.frames_overflow,
+                    s.frames_skipped, s.frames_fec, s.frames_concealed,
+                    s.jitter_depth, s.jitter_max_depth, s.jitter_delay_ms,
+                    s.jitter_target_ms, s.jitter_streams))
