@@ -36,7 +36,11 @@ Limitations (honest omissions, see README "Text chat and voice"):
 
 * the helper window must have keyboard focus for ``T``/``V``/``F3``/``F4``;
   a global hotkey grab is not implemented (same boundary as the main
-  project's separate overlay program);
+  project's separate overlay program).  The window itself is kept above a
+  fullscreen game (Wayland layer-shell, X11 override-redirect -- see
+  ``agdx/overlay_shell.py``), takes the keyboard only while clicked
+  (``keyboard_interactivity = on_demand`` / click-to-focus), and drops a held
+  PTT when focus leaves, so it never grabs the game's input;
 * direct transport dials ``[Voice] DirectHost`` for every peer (default
   ``127.0.0.1``): correct for the documented same-PC multi-seat mode and a
   LAN with a known peer host, but the participant table carries no peer host
@@ -64,7 +68,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
-from . import paths
+from . import overlay_shell, paths
 from .chat_overlay import DEFAULT_QUICK_PHRASES, ChatAction, ChatOverlay
 from .voice import (FRAME_SAMPLES, VoiceMode, VoiceSession, encode_mkxv,
                     parse_mkxv, tone_frame, voice_mode_from_name)
@@ -937,8 +941,12 @@ def _qt_key_token(event) -> str:
     return ""
 
 
-def run_overlay_window(core: ChatVoiceClientCore) -> int:
+def run_overlay_window(core: ChatVoiceClientCore, *,
+                       exit_after_ms: int = 0) -> int:
     """Show the always-on-top helper window and run the Qt event loop.
+
+    ``exit_after_ms`` is a smoke-test hook: when positive the loop quits after
+    that many milliseconds instead of waiting for the window to close.
 
     Voice devices are QtMultimedia ``QAudioSource``/``QAudioSink`` when
     present; without a device (or without QtMultimedia) playback is
@@ -947,7 +955,7 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
     microphone is never opened in off/listen/muted/PTT-up states and no
     audio is ever written to disk by this helper."""
     try:
-        from PySide6.QtCore import Qt, QTimer
+        from PySide6.QtCore import QEvent, Qt, QTimer
         from PySide6.QtGui import QFont
         from PySide6.QtWidgets import (QApplication, QLabel, QVBoxLayout,
                                        QWidget)
@@ -996,6 +1004,9 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
 
     core.set_callbacks(on_pcm=play_pcm)
 
+    # Decide the overlay path before QApplication: Qt reads the platform and
+    # Wayland shell integration from the environment at construction.
+    plan = overlay_shell.prepare_environment()
     app = QApplication([])
 
     class OverlayWindow(QWidget):
@@ -1013,6 +1024,26 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
             refresh()
             event.accept()
 
+        def changeEvent(self, event):  # noqa: N802 - Qt override name
+            # A Wayland layer surface receives keys without the widget ever
+            # getting Qt keyboard focus, so focusOutEvent alone is not
+            # enough there: window deactivation is the event that actually
+            # arrives (measured 2026-12-16).  Both paths release, and
+            # release_ptt() is idempotent.
+            if event.type() == QEvent.Type.ActivationChange \
+                    and not self.isActiveWindow():
+                core.release_ptt()
+                refresh()
+            super().changeEvent(event)
+
+        def mousePressEvent(self, event):  # noqa: N802 - Qt override name
+            # An override-redirect X11 window is never focused by the WM, so
+            # clicking it must set X input focus itself (no grab: the game
+            # keeps its input until this click).  Wayland on-demand keyboard
+            # interactivity is handled by the compositor.
+            overlay_shell.focus_on_click(self)
+            super().mousePressEvent(event)
+
         def keyReleaseEvent(self, event):  # noqa: N802 - Qt override name
             # X11 auto-repeat sends release+press pairs while a key is held;
             # treating the synthetic release as a real one drops a held PTT
@@ -1028,8 +1059,6 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
 
     window = OverlayWindow()
     window.setWindowTitle("Arcade GDX chat")
-    window.setWindowFlags(Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint
-                          | Qt.Tool)
     window.setStyleSheet(
         "background:rgba(12,12,16,230);color:#eee;border:1px solid #555;"
         "border-radius:8px;")
@@ -1041,8 +1070,13 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
     for widget in (header, body, status):
         widget.setStyleSheet("background:transparent;border:none;")
         layout.addWidget(widget)
+    # Flags first: setWindowFlags() may re-create the native window and reset
+    # geometry, so resize/move must come after it.
+    shell_report = overlay_shell.configure_window(window, plan)
     window.resize(640, 150)
-    window.move(24, 24)
+    window.move(plan.margin, plan.margin)
+    print(f"[chatvoice] {overlay_shell.describe_report(shell_report)}",
+          file=sys.stderr, flush=True)
 
     def sync_audio() -> None:
         if QAudioSource is None:
@@ -1143,11 +1177,20 @@ def run_overlay_window(core: ChatVoiceClientCore) -> int:
         sync_audio()
         drain_pcm()
         refresh()
+        # Override-redirect X11 focus is ours to hand back: while idle, with
+        # the pointer outside, return the keyboard to the window under it
+        # (the game).  Never while composing or holding PTT.
+        if not core.overlay.composing() and not core.voice.ptt_held():
+            overlay_shell.release_focus_if_idle(window)
 
     timer.timeout.connect(on_timer)
     timer.start(50)
+    # Closing the helper must not leave a held PTT (and the mic) open.
+    app.aboutToQuit.connect(core.release_ptt)
     refresh()
     window.show()
+    if exit_after_ms > 0:
+        QTimer.singleShot(int(exit_after_ms), app.quit)
     return int(app.exec())
 
 

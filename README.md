@@ -612,10 +612,24 @@ MuteKey = F4
 ```
 
 The overlay is a small always-on-top window started by Play when a room is
-joined. **It needs keyboard focus** for its keys while you play (click it or
-Alt+Tab to it; there is no global hotkey grab). If it cannot start (no
-display, Qt audio missing), the game still launches — a line in the log says
-chat/voice is unavailable.
+joined. It stays above a fullscreen game: on Wayland it is a
+`zwlr_layer_shell_v1` surface on the **overlay** layer (anchored to the
+top-left corner, no exclusive zone, so the game is not resized), and on X11 it
+is an override-redirect window. **It never grabs input**: the game keeps the
+keyboard until you click the overlay, and the overlay's keys (`T`, `V`, `F3`,
+`F4`, …) only work while it has focus. Releasing a held push-to-talk when
+focus leaves is automatic, so the microphone cannot stay open. If it cannot
+start (no display, Qt audio missing), the game still launches — a line in the
+log says chat/voice is unavailable.
+
+The overlay falls back to a normal always-on-top window when the desktop does
+not support the mechanism (for example a Wayland compositor without
+layer-shell). Two environment variables tune it when needed:
+
+```sh
+AGDX_CHAT_OVERLAY_SHELL=auto    # auto | layer | bypass | normal
+AGDX_CHAT_OVERLAY_MARGIN=24     # pixels from the top-left corner
+```
 
 | Key | Chat | Voice |
 |---|---|---|
@@ -646,7 +660,8 @@ python3 run.py chatvoice --check      # config + codec status, as JSON
 python3 run.py chatvoice --loopback   # synthetic-tone voice loopback (no mic)
 ```
 
-Known boundaries: no global hotkeys (the overlay window must be focused);
+Known boundaries: no global hotkeys (the overlay window must be focused;
+click it);
 no peer-host field in the direct participant table (hence `DirectHost`);
 microphone/speaker devices are only proven by a real operator session —
 the automated tests use a synthetic tone, never a microphone; Windows
