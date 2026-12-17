@@ -7,14 +7,32 @@ reads them; without a feeder it falls back to a static test card.
 
 Only started on Linux/Wine when `[General] Camera = 1`. Device and port come
 from `[Camera] Device` / `[Camera] Port`.
+
+Some UVC cameras (e.g. the Logitech Brio 500) deliver exact black frames in
+the default "Aperture Priority" auto mode because `exposure_time_absolute` is
+inactive there.  `[Camera] ManualExposure = 1` switches the device to manual
+exposure (and optionally `ExposureAbsolute` / `Gain`) before capture; the
+default 0 keeps the device's current settings untouched.
 """
 import configparser
+import fcntl
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import threading
 import time
+
+# V4L2 controls used to leave the camera's black auto-exposure mode.
+V4L2_CID_EXPOSURE_AUTO = 0x009A0901
+V4L2_CID_EXPOSURE_ABSOLUTE = 0x009A0902
+V4L2_CID_GAIN = 0x00980913
+EXPOSURE_MANUAL = 1              # v4l2 menu: 1 = Manual Mode, 3 = Aperture Priority
+EXPOSURE_MIN, EXPOSURE_MAX = 3, 2047
+GAIN_MIN, GAIN_MAX = 0, 255
+VIDIOC_S_CTRL = 0xC008561C      # _IOWR('V', 28, struct v4l2_control)
+DEFAULT_EXPOSURE = 156          # uvcvideo default for exposure_time_absolute
 
 from . import paths
 
@@ -41,10 +59,77 @@ def _ini(ini_path=""):
     return c
 
 
+def _int_opt(c, option):
+    try:
+        return c.getint("Camera", option, fallback=None)
+    except ValueError:
+        return None
+
+
+def exposure_config(ini_path=""):
+    """(manual, exposure, gain) from ``[Camera]``, defaults preserving behavior.
+
+    ``ManualExposure = 0`` (default) returns ``(False, None, None)`` so the
+    device keeps whatever exposure it has.  With ``ManualExposure = 1``,
+    ``ExposureAbsolute`` defaults to the uvcvideo default and both values are
+    clamped to the V4L2 ranges; ``Gain`` absent (or negative) leaves gain alone.
+    """
+    c = _ini(ini_path)
+    try:
+        manual = c.getint("Camera", "ManualExposure", fallback=0) == 1
+    except ValueError:
+        manual = False
+    if not manual:
+        return False, None, None
+    exposure = _int_opt(c, "ExposureAbsolute")
+    if exposure is None:
+        exposure = DEFAULT_EXPOSURE
+    exposure = max(EXPOSURE_MIN, min(EXPOSURE_MAX, exposure))
+    gain = _int_opt(c, "Gain")
+    if gain is not None and gain < 0:
+        gain = None
+    if gain is not None:
+        gain = max(GAIN_MIN, min(GAIN_MAX, gain))
+    return True, exposure, gain
+
+
+def _set_ctrl(fd, cid, value):
+    fcntl.ioctl(fd, VIDIOC_S_CTRL, struct.pack("=Ii", cid, value))
+
+
+def apply_manual_exposure(device, exposure, gain=None):
+    """Best-effort: put the UVC camera in manual exposure before capture.
+
+    The order matters: ``auto_exposure`` must leave Aperture Priority before
+    ``exposure_time_absolute`` accepts writes (it is inactive otherwise).
+    Returns True when the device took manual mode; a missing device or
+    control is logged and returns False so the feeder keeps running.
+    """
+    try:
+        fd = os.open(device, os.O_RDWR | os.O_NONBLOCK)
+    except OSError as e:
+        _log(f"nao abri {device} para configurar exposicao: {e}")
+        return False
+    try:
+        _set_ctrl(fd, V4L2_CID_EXPOSURE_AUTO, EXPOSURE_MANUAL)
+        _set_ctrl(fd, V4L2_CID_EXPOSURE_ABSOLUTE, exposure)
+        if gain is not None:
+            _set_ctrl(fd, V4L2_CID_GAIN, gain)
+    except OSError as e:
+        _log(f"exposicao manual indisponivel em {device}: {e}")
+        return False
+    finally:
+        os.close(fd)
+    _log(f"exposicao manual em {device}: exposure={exposure}"
+         + (f" gain={gain}" if gain is not None else ""))
+    return True
+
+
 class CameraServer:
-    def __init__(self, device, port):
+    def __init__(self, device, port, exposure=(False, None, None)):
         self.device = device
         self.port = port
+        self.exposure = exposure
         self.sock = None
         self.conn = None
         self.proc = None
@@ -86,7 +171,14 @@ class CameraServer:
                 except OSError:
                     pass
 
+    def _prepare_capture(self):
+        """Apply the configured v4l2 controls before ffmpeg opens the device."""
+        manual, exposure, gain = self.exposure
+        if manual:
+            apply_manual_exposure(self.device, exposure, gain)
+
     def _stream(self, conn):
+        self._prepare_capture()
         cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error",
                "-f", "v4l2", "-framerate", "30",
                "-video_size", f"{W}x{H}", "-pix_fmt", "yuyv422",
@@ -168,14 +260,14 @@ def seat_config(ini_path=""):
     return device, port
 
 
-def start_server(device, port):
+def start_server(device, port, ini_path=""):
     """Start the feeder on this loopback; None when it cannot run."""
     if paths.WINDOWS:
         return None
     if not shutil.which("ffmpeg"):
         _log("ffmpeg ausente; usando o cartao de teste")
         return None
-    return CameraServer(device, port).start()
+    return CameraServer(device, port, exposure_config(ini_path)).start()
 
 
 def start():

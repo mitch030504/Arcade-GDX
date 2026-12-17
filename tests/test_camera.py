@@ -3,13 +3,16 @@
 
 The feeder must run inside the seat's network namespace, so the seat helper
 reads the same ``[General] Camera`` / ``[Camera]`` settings the loader reads.
-No camera, ffmpeg or network is needed here.
+No camera, ffmpeg or network is needed except for the real capture retry,
+which skips itself when the device or ffmpeg is absent.
 """
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -17,15 +20,22 @@ sys.path.insert(0, ROOT)
 from agdx import camera  # noqa: E402
 
 
-class SeatConfigTests(unittest.TestCase):
+def _ini(text):
+    root = tempfile.mkdtemp(prefix="agdx-camera-ini-")
+    path = os.path.join(root, "mkdxhook.ini")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path, root
+
+
+class IniTestCase(unittest.TestCase):
     def _ini(self, text):
-        root = tempfile.mkdtemp(prefix="agdx-camera-ini-")
+        path, root = _ini(text)
         self.addCleanup(shutil.rmtree, root, True)
-        path = os.path.join(root, "mkdxhook.ini")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(text)
         return path
 
+
+class SeatConfigTests(IniTestCase):
     def test_enabled_section_returns_device_and_port(self):
         path = self._ini("[General]\nCamera = 1\n"
                          "[Camera]\nDevice = /dev/video7\nPort = 9302\n")
@@ -55,6 +65,109 @@ class SeatConfigTests(unittest.TestCase):
 
     def test_missing_file_is_not_served(self):
         self.assertIsNone(camera.seat_config("/nonexistent/mkdxhook.ini"))
+
+
+class ExposureConfigTests(IniTestCase):
+    def test_defaults_preserve_current_behavior(self):
+        path = self._ini("[General]\nCamera = 1\n[Camera]\nDevice = /dev/video0\n")
+        self.assertEqual(camera.exposure_config(path), (False, None, None))
+
+    def test_explicit_off_ignores_values(self):
+        path = self._ini("[Camera]\nManualExposure = 0\n"
+                         "ExposureAbsolute = 1250\nGain = 255\n")
+        self.assertEqual(camera.exposure_config(path), (False, None, None))
+
+    def test_malformed_manual_exposure_stays_off(self):
+        path = self._ini("[Camera]\nManualExposure = yes\n")
+        self.assertEqual(camera.exposure_config(path), (False, None, None))
+
+    def test_manual_reads_exposure_and_gain(self):
+        path = self._ini("[Camera]\nManualExposure = 1\n"
+                         "ExposureAbsolute = 1250\nGain = 200\n")
+        self.assertEqual(camera.exposure_config(path), (True, 1250, 200))
+
+    def test_manual_defaults_exposure_and_leaves_gain_alone(self):
+        path = self._ini("[Camera]\nManualExposure = 1\n")
+        self.assertEqual(camera.exposure_config(path),
+                         (True, camera.DEFAULT_EXPOSURE, None))
+
+    def test_values_are_clamped_to_v4l2_ranges(self):
+        path = self._ini("[Camera]\nManualExposure = 1\n"
+                         "ExposureAbsolute = 99999\nGain = 999\n")
+        self.assertEqual(camera.exposure_config(path), (True, 2047, 255))
+        path = self._ini("[Camera]\nManualExposure = 1\n"
+                         "ExposureAbsolute = -5\nGain = -1\n")
+        self.assertEqual(camera.exposure_config(path), (True, 3, None))
+
+    def test_malformed_values_fall_back(self):
+        path = self._ini("[Camera]\nManualExposure = 1\n"
+                         "ExposureAbsolute = abc\nGain = xyz\n")
+        self.assertEqual(camera.exposure_config(path),
+                         (True, camera.DEFAULT_EXPOSURE, None))
+
+
+class ApplyExposureTests(unittest.TestCase):
+    def test_missing_device_is_logged_and_false(self):
+        self.assertFalse(camera.apply_manual_exposure("/nonexistent/video99", 500))
+
+    def test_non_camera_file_falls_back(self):
+        root = tempfile.mkdtemp(prefix="agdx-camera-fd-")
+        self.addCleanup(shutil.rmtree, root, True)
+        path = os.path.join(root, "not-a-camera")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("")
+        self.assertFalse(camera.apply_manual_exposure(path, 500, 100))
+
+    def test_prepare_capture_skips_when_manual_is_off(self):
+        srv = camera.CameraServer("/dev/null", 9202)
+        with mock.patch.object(camera, "apply_manual_exposure") as apply:
+            srv._prepare_capture()
+        apply.assert_not_called()
+
+    def test_prepare_capture_applies_when_manual(self):
+        srv = camera.CameraServer("/dev/videoX", 9202, (True, 500, 100))
+        with mock.patch.object(camera, "apply_manual_exposure") as apply:
+            srv._prepare_capture()
+        apply.assert_called_once_with("/dev/videoX", 500, 100)
+
+
+def _camera_device():
+    for dev in ("/dev/video0",):
+        if os.path.exists(dev):
+            return dev
+    return None
+
+
+@unittest.skipUnless(_camera_device() and shutil.which("ffmpeg"),
+                     "needs a real v4l2 camera and ffmpeg")
+class RealCaptureRetryTests(unittest.TestCase):
+    """The Brio black-frame retry: manual exposure must yield a non-black frame."""
+
+    def test_manual_exposure_capture_is_not_black(self):
+        dev = _camera_device()
+        if not camera.apply_manual_exposure(dev, 500, 255):
+            self.skipTest(f"{dev} did not accept manual exposure")
+        try:
+            out = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "v4l2",
+                 "-input_format", "yuyv422", "-video_size", "640x480",
+                 "-i", dev, "-frames:v", "3", "-pix_fmt", "gray",
+                 "-f", "rawvideo", "-"],
+                capture_output=True, timeout=30).stdout
+            self.assertTrue(out, "no frames captured")
+            mean = sum(out) / len(out)
+            self.assertGreater(mean, 20.0,
+                               f"frames still black (mean {mean:.1f})")
+        finally:
+            # Leave the device in its normal auto mode.
+            try:
+                fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+                try:
+                    camera._set_ctrl(fd, camera.V4L2_CID_EXPOSURE_AUTO, 3)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

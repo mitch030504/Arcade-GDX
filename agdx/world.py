@@ -1519,6 +1519,8 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
                          "loopback (0 = off)")
     ap.add_argument("--camera-device", default="/dev/video0",
                     help="capture device for the in-namespace camera feeder")
+    ap.add_argument("--camera-ini", default="",
+                    help="INI holding the feeder's [Camera] settings")
     ap.add_argument("guest", nargs=argparse.REMAINDER)
     args = ap.parse_args(argv)
     guest = list(args.guest)
@@ -1548,7 +1550,8 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
             # the host's loopback, which this namespace cannot see.  Serve the
             # seat's [Camera] Port here before the guest starts.
             from . import camera
-            cam = camera.start_server(args.camera_device, args.camera_port)
+            cam = camera.start_server(args.camera_device, args.camera_port,
+                                      args.camera_ini)
         _run_ip("link", "set", tap_name, "address", seat_mac(slot))
         _run_ip("addr", "add", f"{ip}/24", "broadcast", GN_BROADCAST,
                 "dev", tap_name)
@@ -1612,7 +1615,7 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
 def start_seat_process(cmd: list[str], env: dict[str, str], cwd: str,
                        slot: int, tap_name: str = "eth0",
                        banapass_port: int = 0, camera_port: int = 0,
-                       camera_device: str = "",
+                       camera_device: str = "", camera_ini: str = "",
                        timeout: float = 10.0) -> SeatProcess:
     """Start the seat helper under a rootless user+net namespace."""
     if paths.WINDOWS:
@@ -1634,6 +1637,8 @@ def start_seat_process(cmd: list[str], env: dict[str, str], cwd: str,
         extra += ["--camera-port", str(int(camera_port))]
         if camera_device:
             extra += ["--camera-device", str(camera_device)]
+        if camera_ini:
+            extra += ["--camera-ini", str(camera_ini)]
     helper = [unshare, flags, "--"] + paths.self_cmd(
         "_world_seat", "--slot", str(int(slot)), "--fd", str(child_sock.fileno()),
         "--tap-name", tap_name, *extra, "--") + list(cmd)
@@ -1815,7 +1820,8 @@ class OnlineSession:
                                   tap_name=self.config.tap_name,
                                   banapass_port=self._seat_banapass_port(),
                                   camera_port=cam_port,
-                                  camera_device=cam_device)
+                                  camera_device=cam_device,
+                                  camera_ini=self._seat_ini())
         # Transfer TAP ownership to the bridge so close() cannot double-close.
         tap_fd = seat.tap_fd
         seat.tap_fd = -1
