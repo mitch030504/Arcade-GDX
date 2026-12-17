@@ -11,10 +11,13 @@ No game, Wine, GPU, microphone or display is needed:
 
 A real-microphone test is deliberately absent (see agdx/chatvoice.py).
 """
+import json
 import os
 import socket
+import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import types
@@ -53,6 +56,19 @@ class FakeCodec:
         if packet.startswith(b"BAD"):
             raise ValueError("fake decode failure")
         return [7] * FRAME_SAMPLES
+
+
+class FakeAudioSource:
+    """Capture-device stand-in: records open/close like QAudioSource."""
+
+    def __init__(self, log, name="mic"):
+        self.log = log
+        self.name = name
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
+        self.log.append(f"stop:{self.name}")
 
 
 class FakeFecCodec(FakeCodec):
@@ -348,6 +364,194 @@ class VoiceSessionTests(unittest.TestCase):
             encode_mkxv(0, 256, b"x")
         with self.assertRaises(ValueError):
             encode_mkxv(0, 0, b"")
+
+
+class BackgroundMicTests(unittest.TestCase):
+    """Open-mic capture follows helper focus; PTT never sticks.
+
+    A fake audio source stands in for QtMultimedia's QAudioSource, so the
+    capture open/close transitions are pure logic (no microphone, no Qt).
+    """
+
+    def _open_session(self):
+        codec = FakeCodec()
+        return VoiceSession(VoiceMode.OPEN, codec=codec), codec
+
+    def test_open_mic_capture_opens_and_closes_with_focus(self):
+        voice, _codec = self._open_session()
+        log, opened = [], []
+
+        def open_source():
+            source = FakeAudioSource(log, f"mic{len(opened)}")
+            opened.append(source)
+            log.append("open")
+            return source
+
+        capture = chatvoice.CaptureController(open_source)
+        # Foreground: opened once and kept across timer ticks.
+        self.assertEqual(capture.sync(voice.wants_capture()), "opened")
+        self.assertEqual(capture.sync(voice.wants_capture()), "")
+        self.assertEqual(len(opened), 1)
+        # Background: closed, and never reopened while unfocused.
+        self.assertTrue(voice.set_background(True))
+        self.assertFalse(voice.wants_capture())
+        self.assertEqual(capture.sync(voice.wants_capture()), "closed")
+        for _ in range(3):
+            self.assertEqual(capture.sync(voice.wants_capture()), "")
+        self.assertEqual((capture.opened, capture.closed), (1, 1))
+        self.assertTrue(opened[0].stopped)
+        self.assertEqual(log, ["open", "stop:mic0"])
+        # Foreground again: reopened exactly once.
+        self.assertTrue(voice.set_background(False))
+        self.assertEqual(capture.sync(voice.wants_capture()), "opened")
+        self.assertEqual(len(opened), 2)
+
+    def test_background_blocks_open_mic_encoding(self):
+        voice, codec = self._open_session()
+        samples, _phase = tone_frame(0.0)
+        self.assertTrue(voice.should_transmit())
+        self.assertTrue(voice.set_background(True))
+        self.assertFalse(voice.should_transmit())
+        self.assertFalse(voice.wants_capture())
+        self.assertIsNone(voice.encode_frame(samples))
+        self.assertEqual(codec.encode_calls, 0)
+        self.assertTrue(voice.set_background(False))
+        self.assertIsNotNone(voice.encode_frame(samples))
+
+    def test_ptt_focus_loss_releases_and_never_sticks(self):
+        voice = VoiceSession(VoiceMode.PUSH_TO_TALK, codec=FakeCodec())
+        self.assertTrue(voice.key_down("V"))
+        self.assertTrue(voice.ptt_held())
+        self.assertTrue(voice.set_background(True))
+        self.assertFalse(voice.ptt_held())
+        self.assertFalse(voice.should_transmit())
+        self.assertFalse(voice.set_background(True))        # idempotent
+        self.assertTrue(voice.set_background(False))
+        self.assertFalse(voice.ptt_held())                  # stays released
+        self.assertFalse(voice.should_transmit())
+        self.assertTrue(voice.key_down("V"))               # re-arms
+        self.assertTrue(voice.should_transmit())
+
+    def test_capture_source_failure_is_reported_not_fatal(self):
+        def broken():
+            raise RuntimeError("no audio input device")
+
+        capture = chatvoice.CaptureController(broken)
+        self.assertEqual(capture.sync(True), "")
+        self.assertIsNone(capture.source)
+        self.assertEqual(capture.error, "no audio input device")
+        self.assertEqual(capture.sync(False), "")
+        self.assertFalse(capture.is_open())
+
+    def test_core_focus_toggles_and_keeps_ptt_released(self):
+        cfg = chatvoice.ChatVoiceConfig(voice_mode="open")
+        codec = FakeCodec()
+        core = chatvoice.ChatVoiceClientCore(cfg, codec=codec)
+        samples, _phase = tone_frame(0.0)
+        self.assertTrue(core.set_focus(False))
+        self.assertFalse(core.set_focus(False))             # idempotent
+        self.assertFalse(core.voice.wants_capture())
+        core.capture_pcm(samples)                           # no socket: dropped
+        self.assertEqual(codec.encode_calls, 0)
+        self.assertTrue(core.set_focus(True))
+        self.assertTrue(core.voice.wants_capture())
+        core.capture_pcm(samples)
+        self.assertEqual(codec.encode_calls, 1)
+        # PTT through the core: focus loss drops it, focus regain does not
+        # re-arm it (the key was never seen pressed again).
+        core.voice.set_mode(VoiceMode.PUSH_TO_TALK)
+        core.key_press("V")
+        self.assertTrue(core.voice.ptt_held())
+        core.set_focus(False)
+        self.assertFalse(core.voice.ptt_held())
+        core.set_focus(True)
+        self.assertFalse(core.voice.ptt_held())
+        self.assertFalse(core.voice.should_transmit())
+
+
+try:
+    import PySide6  # noqa: F401
+    HAVE_QT = True
+except Exception:  # noqa: BLE001 - Qt is an optional dependency
+    HAVE_QT = False
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class OffscreenFocusSmokeTests(unittest.TestCase):
+    """Drive real Qt focus events through the helper's event handlers.
+
+    The capture controller is replaced by a recorder in the subprocess (the
+    helper looks it up as a module global), so no microphone is touched: the
+    recorded ``wanted`` sequence proves the chain Qt event -> core ->
+    VoiceSession -> capture decision.
+    """
+
+    def test_focus_events_close_and_reopen_open_mic(self):
+        code = textwrap.dedent("""
+            import json
+            from PySide6.QtCore import QEvent, QTimer
+            from PySide6.QtGui import QFocusEvent
+            from PySide6.QtWidgets import QApplication
+            import agdx.chatvoice as cv
+
+            instances = []
+            state = {"scheduled": False}
+
+            def leave():
+                app = QApplication.instance()
+                window = [w for w in app.topLevelWidgets() if w.isWindow()][0]
+                QApplication.sendEvent(
+                    window, QFocusEvent(QEvent.Type.FocusOut))
+                QTimer.singleShot(
+                    120, lambda: QApplication.sendEvent(
+                        window, QFocusEvent(QEvent.Type.FocusIn)))
+
+            class RecordingCapture:
+                error = ""
+                def __init__(self, open_source, close_source=None):
+                    self.wanted = []
+                    instances.append(self)
+                def sync(self, wanted):
+                    self.wanted.append(bool(wanted))
+                    if not state["scheduled"]:
+                        state["scheduled"] = True
+                        QTimer.singleShot(60, leave)
+                    return ""
+            cv.CaptureController = RecordingCapture
+
+            class FakeCodec:
+                available_flag = True
+                error = ""
+                def available(self):
+                    return True
+                def encode(self, samples):
+                    return b"FAKE"
+
+            core = cv.ChatVoiceClientCore(
+                cv.ChatVoiceConfig(voice_mode="open"), name="SMOKE",
+                codec=FakeCodec())
+
+            rc = cv.run_overlay_window(core, exit_after_ms=1500)
+            wanted = instances[0].wanted if instances else []
+            print("WANTED=" + json.dumps(wanted))
+            raise SystemExit(rc)
+        """)
+        env = dict(os.environ)
+        env.update({"QT_QPA_PLATFORM": "offscreen",
+                    "PULSE_SERVER": "/nonexistent-for-tests",
+                    "PYTHONPATH": ROOT})
+        res = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env,
+                             capture_output=True, text=True, timeout=120)
+        self.assertEqual(res.returncode, 0,
+                         f"stdout={res.stdout}\nstderr={res.stderr}")
+        wanted_line = [line for line in res.stdout.splitlines()
+                       if line.startswith("WANTED=")]
+        self.assertEqual(len(wanted_line), 1, res.stdout)
+        wanted = json.loads(wanted_line[0][len("WANTED="):])
+        self.assertTrue(wanted, "capture was never synced")
+        self.assertTrue(wanted[0])                     # capture before focus loss
+        self.assertIn(False, wanted)                   # closed in background
+        self.assertIn(True, wanted[wanted.index(False):])  # reopened on regain
 
 
 class JitterBufferTests(unittest.TestCase):

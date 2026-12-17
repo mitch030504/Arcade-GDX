@@ -629,7 +629,10 @@ top-left corner, no exclusive zone, so the game is not resized), and on X11 it
 is an override-redirect window. **It never grabs input**: the game keeps the
 keyboard until you click the overlay, and the overlay's keys (`T`, `V`, `F3`,
 `F4`, …) only work while it has focus. Releasing a held push-to-talk when
-focus leaves is automatic, so the microphone cannot stay open. If it cannot
+focus leaves is automatic, and open-mic capture is released too whenever the
+helper loses focus, is minimised or hidden (it resumes on focus), so the
+microphone cannot stay open in the background
+([docs/voice-background-mic.md](docs/voice-background-mic.md)). If it cannot
 start (no display, Qt audio missing), the game still launches — a line in the
 log says chat/voice is unavailable.
 

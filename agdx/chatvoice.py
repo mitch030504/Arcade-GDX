@@ -40,7 +40,10 @@ Limitations (honest omissions, see README "Text chat and voice"):
   fullscreen game (Wayland layer-shell, X11 override-redirect -- see
   ``agdx/overlay_shell.py``), takes the keyboard only while clicked
   (``keyboard_interactivity = on_demand`` / click-to-focus), and drops a held
-  PTT when focus leaves, so it never grabs the game's input;
+  PTT when focus leaves, so it never grabs the game's input.  Open-mic
+  capture is released on focus loss / minimise / hide as well, and resumes
+  only when the helper regains focus: the microphone is never open in the
+  background;
 * direct transport dials ``[Voice] DirectHost`` for every peer (default
   ``127.0.0.1``): correct for the documented same-PC multi-seat mode and a
   LAN with a known peer host, but the participant table carries no peer host
@@ -584,6 +587,60 @@ class ChatVoiceHub:
 # helper-side core (GUI-independent; the Qt window is a thin view over this)
 # ---------------------------------------------------------------------------
 
+class CaptureController:
+    """Owns the one microphone source, opened only while capture is wanted.
+
+    ``open_source()`` returns a *started* capture device (the Qt
+    ``QAudioSource`` in the helper window, a fake in tests) and may raise when
+    no device exists; ``close_source(source)`` releases it (default:
+    ``source.stop()``).  ``sync(wanted)`` is called from the helper timer with
+    ``voice.wants_capture()`` -- which is already false while the window is in
+    the background, so open-mic capture is released on focus loss and only
+    reopened on focus regain.  No audio data passes through this class.
+    """
+
+    def __init__(self, open_source: Callable[[], Any],
+                 close_source: Callable[[Any], None] | None = None):
+        self._open_source = open_source
+        self._close_source = close_source
+        self.source: Any = None
+        self.opened = 0
+        self.closed = 0
+        self.error = ""
+
+    def sync(self, wanted: bool) -> str:
+        """Apply one decision; return ``"opened"``, ``"closed"`` or ``""``."""
+        if wanted:
+            if self.source is not None:
+                return ""
+            try:
+                self.source = self._open_source()
+            except Exception as exc:  # noqa: BLE001 - capture is optional
+                self.error = str(exc)
+                return ""
+            self.error = ""
+            self.opened += 1
+            return "opened"
+        if self.source is None:
+            return ""
+        source, self.source = self.source, None
+        try:
+            if self._close_source is not None:
+                self._close_source(source)
+            elif hasattr(source, "stop"):
+                source.stop()
+        except Exception:  # noqa: BLE001 - release must never fail the helper
+            pass
+        self.closed += 1
+        return "closed"
+
+    def close(self) -> None:
+        self.sync(False)
+
+    def is_open(self) -> bool:
+        return self.source is not None
+
+
 class ChatVoiceClientCore:
     """Overlay + voice models plus the hub connection.  No Qt required."""
 
@@ -767,6 +824,20 @@ class ChatVoiceClientCore:
     def release_ptt(self) -> bool:
         """Safety net for focus loss: never leave the microphone open."""
         changed = self.voice.release_ptt()
+        if changed:
+            self._changed()
+        return changed
+
+    def set_focus(self, focused: bool) -> bool:
+        """The helper window gained or lost focus / visibility.
+
+        Losing focus backgrounds the session: open-mic capture stops (the
+        helper timer then releases the microphone) and a held PTT is
+        dropped.  Regaining focus only re-enables open-mic capture; a PTT
+        stays released until pressed again.  Returns True when the state
+        changed.
+        """
+        changed = self.voice.set_background(not focused)
         if changed:
             self._changed()
         return changed
@@ -961,8 +1032,9 @@ def run_overlay_window(core: ChatVoiceClientCore, *,
     present; without a device (or without QtMultimedia) playback is
     counter-only and capture simply never starts -- chat keeps working.
     Capture is started only while ``voice.wants_capture()`` is true, so the
-    microphone is never opened in off/listen/muted/PTT-up states and no
-    audio is ever written to disk by this helper."""
+    microphone is never opened in off/listen/muted/PTT-up states nor while the
+    window is in the background, and no audio is ever written to disk by this
+    helper."""
     try:
         from PySide6.QtCore import QEvent, Qt, QTimer
         from PySide6.QtGui import QFont
@@ -973,7 +1045,7 @@ def run_overlay_window(core: ChatVoiceClientCore, *,
               file=sys.stderr, flush=True)
         return 2
 
-    audio = {"source": None, "sink": None, "capture_io": None,
+    audio = {"sink": None, "capture_io": None,
              "playback_io": None, "buffer": [], "error": ""}
     try:
         from PySide6.QtMultimedia import (QAudioFormat, QAudioSink,
@@ -1026,22 +1098,44 @@ def run_overlay_window(core: ChatVoiceClientCore, *,
                 refresh()
             event.accept()
 
-        def focusOutEvent(self, event):  # noqa: N802 - Qt override name
-            # A held PTT whose release goes to another window would keep the
-            # mic open; drop it as soon as focus leaves the helper.
-            core.release_ptt()
+        def focusInEvent(self, event):  # noqa: N802 - Qt override name
+            # Open-mic capture follows the helper's focus; a PTT stays
+            # released until the key is pressed again.
+            core.set_focus(True)
             refresh()
             event.accept()
+
+        def focusOutEvent(self, event):  # noqa: N802 - Qt override name
+            # A held PTT whose release goes to another window would keep the
+            # mic open; drop it as soon as focus leaves the helper.  Open-mic
+            # capture stops too: the mic is never open in the background.
+            core.set_focus(False)
+            refresh()
+            event.accept()
+
+        def showEvent(self, event):  # noqa: N802 - Qt override name
+            # Shown or restored: capture may resume.  A show while minimised
+            # stays in the background until WindowStateChange restores it.
+            core.set_focus(not self.isMinimized())
+            refresh()
+            super().showEvent(event)
+
+        def hideEvent(self, event):  # noqa: N802 - Qt override name
+            # Hidden helper: no capture.  No refresh() here -- it re-shows.
+            core.set_focus(False)
+            super().hideEvent(event)
 
         def changeEvent(self, event):  # noqa: N802 - Qt override name
             # A Wayland layer surface receives keys without the widget ever
             # getting Qt keyboard focus, so focusOutEvent alone is not
             # enough there: window deactivation is the event that actually
-            # arrives (measured 2026-12-16).  Both paths release, and
-            # release_ptt() is idempotent.
-            if event.type() == QEvent.Type.ActivationChange \
-                    and not self.isActiveWindow():
-                core.release_ptt()
+            # arrives (measured 2026-12-16).  Both paths background the
+            # session, and set_focus() is idempotent.
+            if event.type() == QEvent.Type.ActivationChange:
+                core.set_focus(self.isActiveWindow())
+                refresh()
+            elif event.type() == QEvent.Type.WindowStateChange:
+                core.set_focus(not self.isMinimized())
                 refresh()
             super().changeEvent(event)
 
@@ -1087,41 +1181,43 @@ def run_overlay_window(core: ChatVoiceClientCore, *,
     print(f"[chatvoice] {overlay_shell.describe_report(shell_report)}",
           file=sys.stderr, flush=True)
 
-    def sync_audio() -> None:
-        if QAudioSource is None:
-            return
+    def audio_format():
         fmt = QAudioFormat()
         fmt.setSampleRate(48000)
         fmt.setChannelCount(1)
         fmt.setSampleFormat(QAudioFormat.Int16)
-        # Capture: open only while the session wants to transmit.
-        if core.voice.wants_capture() and audio["source"] is None:
-            try:
-                device = QMediaDevices.defaultAudioInput()
-                if device.isNull():
-                    raise RuntimeError("no audio input device")
-                source = QAudioSource(device, fmt)
-                # Qt6: start() returns the QIODevice to read PCM from.
-                audio["capture_io"] = source.start()
-                audio["source"] = source
-                audio["buffer"] = []
-            except Exception as exc:  # noqa: BLE001
-                audio["error"] = f"capture: {exc}"
-        elif not core.voice.wants_capture() and audio["source"] is not None:
-            try:
-                audio["source"].stop()
-            except Exception:
-                pass
-            audio["source"] = None
+        return fmt
+
+    def open_capture():
+        device = QMediaDevices.defaultAudioInput()
+        if device.isNull():
+            raise RuntimeError("no audio input device")
+        source = QAudioSource(device, audio_format())
+        # Qt6: start() returns the QIODevice to read PCM from.
+        audio["capture_io"] = source.start()
+        audio["buffer"] = []
+        return source
+
+    capture = CaptureController(open_capture)
+
+    def sync_audio() -> None:
+        if QAudioSource is None:
+            return
+        # Capture: open only while the session wants to transmit -- false in
+        # the background, so open-mic releases the mic on focus loss and
+        # reopens it only on focus regain.
+        if capture.sync(core.voice.wants_capture()) == "closed":
             audio["capture_io"] = None
             audio["buffer"] = []
+        if capture.error:
+            audio["error"] = f"capture: {capture.error}"
         # Playback: open only in modes that play (not off).
         if core.voice.wants_playback() and audio["sink"] is None:
             try:
                 device = QMediaDevices.defaultAudioOutput()
                 if device.isNull():
                     raise RuntimeError("no audio output device")
-                sink = QAudioSink(device, fmt)
+                sink = QAudioSink(device, audio_format())
                 audio["playback_io"] = sink.start()
                 audio["sink"] = sink
             except Exception as exc:  # noqa: BLE001

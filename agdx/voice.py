@@ -22,7 +22,8 @@ Privacy invariants, enforced here and asserted by the tests:
 * nothing is recorded: this module has no file API and keeps no buffer
   beyond the current 20 ms frame and the decode scratch;
 * the capture device must be opened only when ``wants_capture()`` is true
-  (PTT held, or open mic, and not muted) -- the helper enforces that;
+  (PTT held, or open mic, and not muted, and the helper window not in the
+  background) -- the helper enforces that;
 * ``encode_frame`` refuses to encode unless ``should_transmit()``;
 * a received frame is decoded, played (if a sink exists) and dropped;
   counters are the only retained state.
@@ -598,6 +599,7 @@ class VoiceSession:
         self._mode = mode
         self._ptt_held = False
         self._muted = False
+        self._background = False
         self._ptt_key = (ptt_key or "V").upper()
         self._cycle_key = (cycle_key or "F3").upper()
         self._mute_key = (mute_key or "F4").upper()
@@ -661,6 +663,27 @@ class VoiceSession:
         self._ptt_held = False
         return True
 
+    def set_background(self, background: bool) -> bool:
+        """Mark the helper window unfocused / hidden / minimised.
+
+        While backgrounded nothing transmits: open-mic capture stops (the
+        microphone is released by the helper) and a held PTT is dropped,
+        because its release may have gone to another window.  Returning to
+        the foreground only re-enables open-mic capture -- PTT stays
+        released until the key is pressed again (no stuck PTT).  Returns
+        True when the flag changed.
+        """
+        background = bool(background)
+        if background == self._background:
+            return False
+        self._background = background
+        if background:
+            self._ptt_held = False
+        return True
+
+    def in_background(self) -> bool:
+        return self._background
+
     def key_up(self, raw: str) -> bool:
         if str(raw or "").upper() == self._ptt_key:
             self._ptt_held = False
@@ -683,7 +706,7 @@ class VoiceSession:
         return self._mode != VoiceMode.OFF
 
     def should_transmit(self) -> bool:
-        if self._muted or not self.available():
+        if self._background or self._muted or not self.available():
             return False
         if self._mode == VoiceMode.OPEN:
             return True
@@ -878,7 +901,7 @@ class VoiceSession:
 
     def summary(self) -> str:
         s = self._stats
-        return ("mode=%s ptt=%s muted=%s tx=%s captured=%d encoded=%d "
+        return ("mode=%s ptt=%s muted=%s bg=%s tx=%s captured=%d encoded=%d "
                 "sent=%d received=%d decoded=%d played=%d dropped=%d "
                 "rms=%.4f peak_rms=%.4f jbuf=late:%d dup:%d overflow:%d "
                 "skipped:%d fec:%d plc:%d depth:%d/%d delay:%.0fms "
@@ -886,6 +909,7 @@ class VoiceSession:
                     voice_mode_name(self._mode),
                     "held" if self._ptt_held else "up",
                     "on" if self._muted else "off",
+                    "on" if self._background else "off",
                     "on" if self.should_transmit() else "off",
                     s.frames_captured, s.frames_encoded, s.frames_sent,
                     s.frames_received, s.frames_decoded, s.frames_played,
