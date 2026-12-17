@@ -407,7 +407,7 @@ def env_overrides(ini=None, testmode_dir=None):
             out["ES3_CAMERA_DEV"] = device
         rotation = _get(c, "Camera", "Rotation", "0")
         out["ES3_CAM_ROTATION"] = rotation if rotation in ("0", "90", "180", "270") else "0"
-        out["ES3_CAM_MIRROR"] = "1" if _flag(c, "Camera", "Mirror", 0) else "0"
+        out["ES3_CAM_MIRROR"] = "1" if _flag(c, "Camera", "Mirror", 1) else "0"
 
     out["ES3_DINPUT_DEADZONE"] = str(
         _clamp(_int(c, "Analog", "DeadzonePercent", 12), 0, 50))

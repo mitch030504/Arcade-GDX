@@ -117,14 +117,17 @@ static int cam_feed_read(uint8_t *dst)
 
 /* [Camera] Mirror=1 flips horizontally and Rotation=90/180/270 rotates the
  * frame before it becomes a sample, so the portrait, the QR raw copy and the
- * preview all agree. Mirror and 180 are exact on YUY2 macropixels; 90/270 must
+ * preview all agree. Mirror defaults to 1 like TeknoParrot's NamCam profile
+ * (a webcam facing the player reads like a mirror); the QR decoder tries all
+ * eight orientations, so a mirrored frame still scans. Mirror and 180 are
+ * exact on YUY2 macropixels; 90/270 must
  * keep the 640x480 media type, so the 480x640 rotated image is centred with
  * black padding and the 640-tall side cropped (lossy, documented). */
 static void frame_transform(uint8_t *dst, const uint8_t *src)
 {
     camera_frame_transform(dst, src, CAM_W, CAM_H,
                            cfg_int("Camera", "Rotation", 0),
-                           cfg_int("Camera", "Mirror", 0));
+                           cfg_int("Camera", "Mirror", 1));
 }
 
 /* Decode game promo QR codes from the frames the game already receives. The

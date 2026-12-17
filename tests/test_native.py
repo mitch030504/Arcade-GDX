@@ -253,6 +253,14 @@ class TestEnvMapping(IniCase):
         env = native.env_overrides(self.parse(
             "[General]\nCamera = 1\n[Camera]\nRotation = 45\n"))
         self.assertEqual(env["ES3_CAM_ROTATION"], "0")
+        # TeknoParrot's NamCam default is Mirror = 1, so an INI without the key
+        # mirrors; an explicit 0 still wins.
+        env = native.env_overrides(self.parse("[General]\nCamera = 1\n"))
+        self.assertEqual(env["ES3_CAM_MIRROR"], "1")
+        self.assertEqual(env["ES3_CAM_ROTATION"], "0")
+        env = native.env_overrides(self.parse(
+            "[General]\nCamera = 1\n[Camera]\nMirror = 0\n"))
+        self.assertEqual(env["ES3_CAM_MIRROR"], "0")
 
     def test_deadzone_clamped_and_prefer_wheel(self):
         env = native.env_overrides(self.parse("[Analog]\nDeadzonePercent = 99\n"))

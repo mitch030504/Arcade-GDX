@@ -6,6 +6,7 @@ reads the same ``[General] Camera`` / ``[Camera]`` settings the loader reads.
 No camera, ffmpeg or network is needed except for the real capture retry,
 which skips itself when the device or ffmpeg is absent.
 """
+import configparser
 import os
 import shutil
 import subprocess
@@ -129,6 +130,27 @@ class ApplyExposureTests(unittest.TestCase):
         with mock.patch.object(camera, "apply_manual_exposure") as apply:
             srv._prepare_capture()
         apply.assert_called_once_with("/dev/videoX", 500, 100)
+
+
+class ShippedDefaultsTests(unittest.TestCase):
+    """The shipped INI follows TeknoParrot's NamCam defaults where they apply."""
+
+    def _shipped(self):
+        c = configparser.ConfigParser(interpolation=None)
+        c.read(os.path.join(ROOT, "hook", "mkdxhook.ini"), encoding="utf-8")
+        return c
+
+    def test_camera_defaults_follow_tp_where_semantics_apply(self):
+        c = self._shipped()
+        # TP MKDX118.xml NamCam: Rotation 0, Mirror 1, Device empty (first webcam).
+        self.assertEqual(c.getint("Camera", "Rotation"), 0)
+        self.assertEqual(c.getint("Camera", "Mirror"), 1)
+        self.assertEqual(c.get("Camera", "Device"), "/dev/video0")
+        self.assertEqual(c.getint("Camera", "Port"), 9202)
+        # Deliberate difference: TP always uses the webcam; here the camera is
+        # opt-in so the game boots on a PC without one (documented in README).
+        self.assertEqual(c.getint("General", "Camera"), 0)
+        self.assertEqual(c.getint("General", "DisableCamera"), 1)
 
 
 def _camera_device():

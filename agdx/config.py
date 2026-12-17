@@ -1673,7 +1673,7 @@ class MainWindow(QMainWindow):
         self.cam_rot.currentIndexChanged.connect(self.on_opt)
         ol.addWidget(QLabel(tx("Girar câmera")), 4, 0); ol.addWidget(self.cam_rot, 4, 1)
         self.cam_mirror = QCheckBox(tx("Espelhar câmera"))
-        self.cam_mirror.setChecked(self.cfg.getint("Camera", "Mirror", fallback=0) == 1)
+        self.cam_mirror.setChecked(self.cfg.getint("Camera", "Mirror", fallback=1) == 1)
         self.cam_mirror.toggled.connect(self.on_opt)
         ol.addWidget(self.cam_mirror, 5, 0, 1, 3)
         self.cam_qr = QCheckBox(tx("Ler códigos QR pela câmera"))
@@ -2069,7 +2069,7 @@ class MainWindow(QMainWindow):
             return
         for key, r in self.rows.items(): r.set_bindings(parse_list(DEFAULTS[key]))
         self.dead.setValue(12); self.speed.setValue(6); self.focus.setChecked(True)
-        self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(False)
+        self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(True)
         if hasattr(self, "cam_qr"):
             self.cam_qr.setChecked(True); self.cam_qr_interval.setValue(6)
         if hasattr(self, "f_force"):
