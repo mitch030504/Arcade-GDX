@@ -1040,6 +1040,7 @@ def run_overlay_window(core: ChatVoiceClientCore, *,
         from PySide6.QtGui import QFont
         from PySide6.QtWidgets import (QApplication, QLabel, QVBoxLayout,
                                        QWidget)
+        from . import theme as arcade_theme
     except Exception as exc:  # noqa: BLE001 - Qt is optional for the helper
         print(f"[chatvoice] Qt unavailable, overlay window disabled: {exc}",
               file=sys.stderr, flush=True)
@@ -1161,15 +1162,14 @@ def run_overlay_window(core: ChatVoiceClientCore, *,
             event.accept()
 
     window = OverlayWindow()
+    window.setObjectName("chatOverlay")
     window.setWindowTitle("Arcade GDX chat")
-    window.setStyleSheet(
-        "background:rgba(12,12,16,230);color:#eee;border:1px solid #555;"
-        "border-radius:8px;")
-    window.setFont(QFont("Monospace", 11))
+    window.setStyleSheet(arcade_theme.chat_overlay_qss())
+    window.setFont(QFont(arcade_theme.mono_family(), 11))
     layout = QVBoxLayout(window)
-    header = QLabel("")
+    header = QLabel(""); header.setObjectName("chatHeader")
     body = QLabel("")
-    status = QLabel("")
+    status = QLabel(""); status.setObjectName("chatStatus")
     for widget in (header, body, status):
         widget.setStyleSheet("background:transparent;border:none;")
         layout.addWidget(widget)

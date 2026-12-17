@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QAbstractSlid
 
 from .gamepad import Gamepads
 
+from . import theme as arcade_theme
+
 FOCUS_STYLE = ("QPushButton:focus, QToolButton:focus, QCheckBox:focus, QRadioButton:focus, QComboBox:focus, "
                "QSlider:focus, QSpinBox:focus, QListWidget:focus, QLineEdit:focus, QTabBar:focus "
-               "{ border: 2px solid #ffd34d; }")
+               "{ border: 2px solid " + arcade_theme.C.YELLOW + "; }")
 
 
 class PadNavigator(QObject):
@@ -83,7 +85,7 @@ class PadNavigator(QObject):
         if cur is None or cur.window() is not root.window():
             best = min(cands, key=lambda x: (centre(x).y(), centre(x).x()))
             best.setFocus(Qt.TabFocusReason)
-            return
+            return best
         c = centre(cur)
         best, score = None, None
         for x in cands:
@@ -103,6 +105,7 @@ class PadNavigator(QObject):
                 best, score = x, sc
         if best is not None:
             best.setFocus(Qt.TabFocusReason)
+        return best
 
     def key(self, k, w):
         for t in (QEvent.KeyPress, QEvent.KeyRelease):

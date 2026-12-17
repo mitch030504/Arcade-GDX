@@ -13,21 +13,18 @@ from . import config as cfgmod
 from . import identity as idmod
 from .i18n import tx                        # reaproveita os cartões e o tema do configurador
 from .gamepad import Gamepads
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtGui import QFont, QKeyEvent
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QInputDialog, QLabel, QListWidget,
                                QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
-
-BIG = "QPushButton{font-size:18px;padding:12px 18px;border-radius:8px;} QPushButton:focus{border:3px solid #ffd34d;}"
 
 
 class Popup(QDialog):
     def __init__(self, title):
         super().__init__()
         self.setWindowTitle(title)
+        self.setObjectName("gamePopup")
         self.setWindowFlags(Qt.Dialog | Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
-        self.setStyleSheet("QDialog{border:3px solid #e62828;border-radius:12px;}" + BIG +
-                           "QListWidget{font-size:18px;} QListWidget::item{padding:8px;}")
         self.result_text = ""
         self.pads = Gamepads()
         self.pad_timer = QTimer(self); self.pad_timer.timeout.connect(self.on_pad); self.pad_timer.start(30)
@@ -89,20 +86,24 @@ class Popup(QDialog):
 class CardPicker(Popup):
     def __init__(self):
         super().__init__("Banapass")
-        lay = QVBoxLayout(self)
-        t = QLabel("💳 <b>" + tx("Qual Banapass você quer usar?") + "</b>")
-        t.setStyleSheet("font-size:24px;"); lay.addWidget(t)
-        lay.addWidget(QLabel(tx("O jogo fica pausado enquanto você escolhe.\n"
-                                "Teclado: ↑↓ escolhe · Enter usa · Esc joga sem cartão   ·   "
-                                "Controle: direcional escolhe · A confirma · Start usa · B joga sem cartão")))
+        lay = QVBoxLayout(self); lay.setContentsMargins(18, 16, 18, 16); lay.setSpacing(10)
+        t = QLabel("💳 " + tx("Qual Banapass você quer usar?"))
+        t.setProperty("role", "popupTitle"); lay.addWidget(t)
+        hint = QLabel(tx("O jogo fica pausado enquanto você escolhe.\n"
+                         "Teclado: ↑↓ escolhe · Enter usa · Esc joga sem cartão   ·   "
+                         "Controle: direcional escolhe · A confirma · Start usa · B joga sem cartão"))
+        hint.setProperty("role", "muted"); hint.setWordWrap(True); lay.addWidget(hint)
         self.list = QListWidget(); self.list.itemActivated.connect(lambda *_: self.use())
+        self.list.setProperty("big", True)
         lay.addWidget(self.list, 1)
-        row = QHBoxLayout()
+        row = QHBoxLayout(); row.setSpacing(8)
         self.b_use = QPushButton("✔ " + tx("Usar este cartão")); self.b_use.clicked.connect(self.use)
-        self.b_use.setStyleSheet("QPushButton{background:#1f6fd1;color:white;font-weight:700;}")
+        self.b_use.setProperty("primary", True); self.b_use.setProperty("big", True)
         b_new = QPushButton("＋ " + tx("Criar cartão novo")); b_new.clicked.connect(self.create)
         b_del = QPushButton("🗑 " + tx("Apagar")); b_del.clicked.connect(self.delete)
+        b_del.setProperty("danger", True)
         b_none = QPushButton(tx("Jogar sem cartão")); b_none.clicked.connect(self.reject)
+        b_none.setProperty("ghost", True)
         self.b_new = b_new
         self.buttons = [self.b_use, b_new, b_del, b_none]
         for b in self.buttons: row.addWidget(b)
@@ -170,21 +171,23 @@ class CardPicker(Popup):
 class PauseBox(Popup):
     def __init__(self):
         super().__init__(tx("Pausa"))
-        lay = QVBoxLayout(self)
-        t = QLabel("⏸  <b>" + tx("Jogo pausado") + "</b>"); t.setStyleSheet("font-size:28px;"); t.setAlignment(Qt.AlignCenter)
+        lay = QVBoxLayout(self); lay.setContentsMargins(24, 20, 24, 16); lay.setSpacing(12)
+        t = QLabel("⏸  " + tx("Jogo pausado"))
+        t.setProperty("role", "popupTitle"); t.setAlignment(Qt.AlignCenter)
         lay.addWidget(t)
         info = QLabel(tx("Sair salva o progresso do Banapass antes de fechar o jogo.\n"
                          "(o jogo grava o progresso no fim de cada crédito: o que foi feito no crédito atual se perde)"))
-        info.setAlignment(Qt.AlignCenter); info.setWordWrap(True); lay.addWidget(info)
-        row = QHBoxLayout()
+        info.setAlignment(Qt.AlignCenter); info.setWordWrap(True); info.setProperty("role", "muted")
+        lay.addWidget(info)
+        row = QHBoxLayout(); row.setSpacing(10)
         b_go = QPushButton("▶  " + tx("Continuar jogando")); b_go.clicked.connect(self.reject)
-        b_go.setStyleSheet("QPushButton{background:#1f6fd1;color:white;font-weight:700;}")
+        b_go.setProperty("primary", True); b_go.setProperty("big", True)
         b_quit = QPushButton("⏏  " + tx("Salvar e sair")); b_quit.clicked.connect(self.quit)
-        b_quit.setStyleSheet("QPushButton{background:#e62828;color:white;font-weight:700;}")
+        b_quit.setProperty("danger", True); b_quit.setProperty("big", True)
         row.addWidget(b_go); row.addWidget(b_quit); lay.addLayout(row)
         self.buttons = [b_go, b_quit]
         hint = QLabel(tx("Controle: ◀ ▶ escolhe · A confirma · B continua")); hint.setAlignment(Qt.AlignCenter)
-        hint.setStyleSheet("color:#aaa"); lay.addWidget(hint)
+        hint.setProperty("role", "faint"); lay.addWidget(hint)
         b_go.setDefault(True); b_go.setFocus()
         self.resize(620, 260)
 

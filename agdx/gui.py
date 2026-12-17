@@ -2,13 +2,13 @@
 import os
 import sys
 
-from PySide6.QtCore import QProcess, QProcessEnvironment, Qt
-from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtCore import QProcess, QProcessEnvironment
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QVBoxLayout,
                                QWidget)
 
 from .i18n import portuguese
+from .theme import Banner, role
 from . import paths, plat, prepare, native
 
 PT = {
@@ -55,37 +55,46 @@ class Builder(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"{paths.APP} {paths.VERSION}"
                             + (f" — {paths.PROFILE}" if paths.PROFILE else ""))
-        w = QWidget(); lay = QVBoxLayout(w)
-        title = QLabel(f"<h1 style='margin:0'>🏁 {paths.APP}</h1>"
-                       "<div style='color:#bbb'>Mario Kart Arcade GP DX · Linux &amp; Windows · "
-                       "offline Banapass · controllers · English</div>")
-        lay.addWidget(title)
-        note = QLabel(tr("Your copy is never changed: Arcade GDX builds its own game folder from it and keeps everything in its data folder."))
-        note.setWordWrap(True); note.setStyleSheet("color:#aaa"); lay.addWidget(note)
+        w = QWidget(); w.setObjectName("page"); lay = QVBoxLayout(w)
+        lay.setContentsMargins(18, 16, 18, 16); lay.setSpacing(12)
+
+        banner = Banner()
+        bl = QVBoxLayout(banner); bl.setContentsMargins(26, 14, 18, 18); bl.setSpacing(2)
+        title = role(QLabel(f"🏁 {paths.APP}"), "display")
+        subtitle = role(QLabel("Mario Kart Arcade GP DX · Linux &amp; Windows · offline Banapass · "
+                               "controllers · English"), "subtitle")
+        subtitle.setWordWrap(True)
+        bl.addWidget(title); bl.addWidget(subtitle)
+        lay.addWidget(banner)
+
+        setup = QFrame(); setup.setProperty("role", "card")
+        sl = QVBoxLayout(setup); sl.setContentsMargins(16, 14, 16, 14); sl.setSpacing(10)
+        note = role(QLabel(tr("Your copy is never changed: Arcade GDX builds its own game folder from it and keeps everything in its data folder.")), "muted")
+        note.setWordWrap(True); sl.addWidget(note)
 
         self.lic = None
         if not paths.WINDOWS:
-            self.lic = QLabel(tr("Build installs Microsoft's DirectX 9 and Visual C++ 2010 runtimes in the game's own Wine prefix (winetricks), under Microsoft's license."))
-            self.lic.setWordWrap(True); self.lic.setStyleSheet("color:#aaa"); lay.addWidget(self.lic)
-        lay.addWidget(QLabel("<b>" + tr("Your copy of the game") + "</b>"))
+            self.lic = role(QLabel(tr("Build installs Microsoft's DirectX 9 and Visual C++ 2010 runtimes in the game's own Wine prefix (winetricks), under Microsoft's license.")), "faint")
+            self.lic.setWordWrap(True); sl.addWidget(self.lic)
+        sl.addWidget(role(QLabel(tr("Your copy of the game")), "h2"))
         row = QHBoxLayout()
         self.src = QLineEdit(prepare.setting("source"))
         self.src.setPlaceholderText(tr("Folder with MK_AGP3_FINAL.exe (Mario Kart Arcade GP DX 1.18.16, JPN)"))
         b = QPushButton(tr("Browse…")); b.clicked.connect(self.browse)
-        row.addWidget(self.src, 1); row.addWidget(b); lay.addLayout(row)
+        row.addWidget(self.src, 1); row.addWidget(b); sl.addLayout(row)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("<b>" + tr("Language") + "</b>"))
+        row.addWidget(role(QLabel(tr("Language")), "h2"))
         self.lang = QComboBox()
         self.lang.addItem(tr("English (fan translation)"), "en")
         self.lang.addItem(tr("Japanese (original)"), "ja")
         self.lang.setCurrentIndex(0 if prepare.setting("lang", "en") == "en" else 1)
-        row.addWidget(self.lang); row.addStretch(1); lay.addLayout(row)
+        row.addWidget(self.lang); row.addStretch(1); sl.addLayout(row)
 
         if not paths.WINDOWS:
             stored = native.read_settings()
             row = QHBoxLayout()
-            row.addWidget(QLabel("<b>" + tr("Backend") + "</b>"))
+            row.addWidget(role(QLabel(tr("Backend")), "h2"))
             self.backend = QComboBox()
             self.backend.addItem(tr("Wine + DXVK (compatible)"), native.WINE)
             self.backend.addItem(tr("Native Linux (Vulkan, no Wine)"), native.NATIVE)
@@ -96,33 +105,38 @@ class Builder(QMainWindow):
             self.native_binary.setPlaceholderText(tr("mariokartdx-linux (empty = detect)"))
             b_nb = QPushButton(tr("Browse…")); b_nb.clicked.connect(self.browse_native)
             row.addWidget(self.native_binary, 1); row.addWidget(b_nb)
-            lay.addLayout(row)
-            self.native_status = QLabel(); self.native_status.setWordWrap(True)
-            self.native_status.setStyleSheet("color:#aaa"); lay.addWidget(self.native_status)
+            sl.addLayout(row)
+            self.native_status = role(QLabel(), "muted"); self.native_status.setWordWrap(True)
+            sl.addWidget(self.native_status)
             self.backend.currentIndexChanged.connect(self.on_backend)
             self.native_binary.editingFinished.connect(self.on_backend)
             self.refresh_native()
+        lay.addWidget(setup)
 
         self.bar = QProgressBar(); self.bar.setRange(0, 1000); lay.addWidget(self.bar)
-        self.status = QLabel(); lay.addWidget(self.status)
-        self.log = QPlainTextEdit(); self.log.setReadOnly(True)
-        self.log.setFont(QFont("monospace", 9)); lay.addWidget(self.log, 1)
+        self.status = role(QLabel(), "accent"); lay.addWidget(self.status)
+        self.log = QPlainTextEdit(); self.log.setObjectName("log"); self.log.setProperty("mono", True)
+        self.log.setReadOnly(True); lay.addWidget(self.log, 1)
 
-        row = QHBoxLayout()
+        row = QHBoxLayout(); row.setSpacing(8)
         self.b_build = QPushButton("🔨 " + tr("Build")); self.b_build.clicked.connect(self.build)
         self.b_play = QPushButton("▶  " + tr("Play")); self.b_play.clicked.connect(self.play)
-        self.b_play.setStyleSheet("QPushButton{background:#e62828;color:white;font-weight:700;padding:8px 22px;border-radius:6px;}")
+        self.b_play.setProperty("primary", True); self.b_play.setProperty("big", True)
         b_cfg = QPushButton("🎮 " + tr("Controls & Banapass")); b_cfg.clicked.connect(self.config)
+        b_cfg.setProperty("ghost", True)
         b_dir = QPushButton("📁 " + tr("Data folder")); b_dir.clicked.connect(lambda: plat.open_folder(paths.DATA))
+        b_dir.setProperty("ghost", True)
         row.addWidget(self.b_build); row.addWidget(b_cfg); row.addWidget(b_dir)
         if not paths.WINDOWS and os.environ.get("RECOMPLAUNCHER") != "1":
-            b_sc = QPushButton("⭐ " + tr("Desktop shortcut")); b_sc.clicked.connect(self.shortcut); row.addWidget(b_sc)
+            b_sc = QPushButton("⭐ " + tr("Desktop shortcut")); b_sc.clicked.connect(self.shortcut)
+            b_sc.setProperty("ghost", True)
+            row.addWidget(b_sc)
         row.addStretch(1); row.addWidget(self.b_play)
         lay.addLayout(row)
         self.setCentralWidget(w)
         from .padnav import PadNavigator
         self.nav = PadNavigator(self)
-        self.resize(900, 620)
+        self.resize(980, 680)
         self.proc = None
         self.refresh()
 
@@ -242,8 +256,8 @@ class Builder(QMainWindow):
 
 def main(start_minimized=False):
     app = QApplication.instance() or QApplication(sys.argv)
-    from .config import apply_theme
-    apply_theme(app)
+    from .theme import apply_theme
+    apply_theme(app, [paths.GAME, prepare.setting("source")])
     w = Builder()
     if start_minimized:
         w.showMinimized()

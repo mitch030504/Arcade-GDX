@@ -8,7 +8,7 @@ O jogo recarrega o arquivo sozinho, então dá para trocar controles com o jogo 
 import configparser, json, os, random, shutil, subprocess, sys, threading, time
 
 from PySide6.QtCore import QEvent, QObject, QProcessEnvironment, Qt, QProcess, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QKeySequence, QPainter, QPalette
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QGroupBox,
                                QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFil
 from . import analog, identity as idmod, paths, plat, profiles, resolution, upscaler
 from . import native
 from . import clone as clone_plane
+from . import theme as arcade_theme
 from .i18n import tx
 
 HOME = os.path.expanduser("~")
@@ -301,6 +302,7 @@ class CaptureDialog(QDialog):
         self.setModal(True)
         lay = QVBoxLayout(self)
         t = QLabel(f"<h2>{label}</h2>")
+        t.setProperty("role", "h1")
         lay.addWidget(t)
         if kind == "steer":
             msg = tx("Gire o volante ou mova o analógico para a <b>DIREITA</b> até o fim.")
@@ -397,8 +399,10 @@ class Meter(QWidget):
 
     def paintEvent(self, e):
         p = QPainter(self); r = self.rect().adjusted(0, 2, -1, -2)
-        p.setPen(Qt.NoPen); p.setBrush(QColor(60, 60, 70)); p.drawRoundedRect(r, 6, 6)
-        p.setBrush(QColor(230, 40, 40))
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(arcade_theme.C.SURFACE_HOVER)); p.drawRoundedRect(r, 6, 6)
+        p.setBrush(QColor(arcade_theme.C.RED))
         w = r.width()
         if self.signed:
             mid = r.left() + w // 2
@@ -419,8 +423,10 @@ class Lamp(QLabel):
     def set(self, on):
         if on == self.on: return
         self.on = on
-        self.setStyleSheet("border-radius:8px; padding:4px; font-weight:600;" +
-                           ("background:#e62828; color:white;" if on else "background:#3c3c46; color:#aaa;"))
+        C = arcade_theme.C
+        self.setStyleSheet("border-radius:8px; padding:4px; font-weight:700;" +
+                           (f"background:{C.RED}; color:{C.WHITE}; border:1px solid {C.RED_HOVER};" if on
+                            else f"background:{C.SURFACE_HOVER}; color:{C.FAINT}; border:1px solid {C.BORDER};"))
 
 
 class BindingRow(QWidget):
@@ -450,13 +456,15 @@ class BindingRow(QWidget):
             it = self.chips.takeAt(0)
             if it.widget(): it.widget().deleteLater()
         if not self.bindings:
-            l = QLabel("<i>(" + tx("nenhum") + ")</i>"); l.setStyleSheet("color:#888"); self.chips.addWidget(l)
+            l = QLabel("<i>(" + tx("nenhum") + ")</i>"); l.setProperty("role", "faint"); self.chips.addWidget(l)
         for b in self.bindings:
             chip = QToolButton()
             chip.setText(describe(b, {}) + "  ✕")
             chip.setToolTip(b + "\n" + tx("Clique para remover"))
-            chip.setStyleSheet("QToolButton{background:#2f2f3a;border:1px solid #555;border-radius:10px;padding:3px 8px;}"
-                               "QToolButton:hover{border-color:#e62828;}")
+            C = arcade_theme.C
+            chip.setStyleSheet(f"QToolButton{{background:{C.SURFACE_ALT};border:1px solid {C.BORDER_STRONG};"
+                               f"border-radius:10px;padding:3px 8px;}}"
+                               f"QToolButton:hover{{border-color:{C.RED};background:{C.SURFACE_HOVER};}}")
             chip.setFocusPolicy(Qt.NoFocus)
             chip.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             chip.clicked.connect(lambda _=False, b=b: self.remove(b))
@@ -481,7 +489,8 @@ class BindingRow(QWidget):
             self.refresh(); self.changed.emit()
 
     def set_active(self, v):
-        c = "#e62828" if v > 0.5 else ("#e6a028" if v > 0.05 else "#444")
+        C = arcade_theme.C
+        c = C.RED if v > 0.5 else (C.ORANGE if v > 0.05 else C.BORDER_STRONG)
         self.lamp.setStyleSheet(f"color:{c}; font-size:14px;")
 
 
@@ -588,8 +597,9 @@ class BanapassTab(QWidget):
         self._coins_for = None
         act = QHBoxLayout()
         self.b_use = QPushButton("✔ " + tx("Usar este cartão")); self.b_use.clicked.connect(self.activate)
+        self.b_use.setProperty("primary", True)
         self.b_insert = QPushButton("💳 " + tx("Encostar cartão no leitor")); self.b_insert.clicked.connect(self.insert)
-        self.b_insert.setStyleSheet("QPushButton{background:#1f6fd1;color:white;font-weight:700;padding:6px 14px;border-radius:6px;}")
+        self.b_insert.setProperty("big", True)
         act.addWidget(self.b_use); act.addWidget(self.b_insert)
         right.addLayout(act)
         self.active_l = QLabel(); self.active_l.setWordWrap(True); right.addWidget(self.active_l)
@@ -612,12 +622,12 @@ class BanapassTab(QWidget):
         pl.addWidget(QLabel(tx("Chaves")), 2, 0); pl.addWidget(self.reader_key, 2, 1)
         note = QLabel(tx("sim = leitor simulado · sim:arquivo = imagem MIFARE · COM4 = leitor USB. "
                          "Com o leitor físico, encoste o cartão quando o jogo pedir."))
-        note.setWordWrap(True); note.setStyleSheet("color:#aaa")
+        note.setWordWrap(True); note.setProperty("role", "muted")
         pl.addWidget(note, 3, 0, 1, 2)
         right.addWidget(phys)
         srv = QGroupBox(tx("Servidor local (últimas mensagens)")); sl = QVBoxLayout(srv)
         self.log = QPlainTextEdit(); self.log.setReadOnly(True); self.log.setMaximumBlockCount(400)
-        self.log.setStyleSheet("font-family:monospace; font-size:11px;")
+        self.log.setProperty("mono", True)
         sl.addWidget(self.log)
         right.addWidget(srv, 1)
 
@@ -945,7 +955,7 @@ class AccountSyncTab(QWidget):
         ca_note = QLabel(tx(
             "Servidor com certificado autoassinado: aponte para o ca.crt dele "
             "(ou instale a CA no sistema e deixe vazio)."))
-        ca_note.setWordWrap(True); ca_note.setStyleSheet("color:#aaa")
+        ca_note.setWordWrap(True); ca_note.setProperty("role", "muted")
         sl.addWidget(ca_note, 3, 0, 1, 3)
         il.addWidget(sg)
 
@@ -1568,14 +1578,20 @@ class MainWindow(QMainWindow):
         central = QWidget(); outer = QVBoxLayout(central)
         self.tabs = QTabWidget(); outer.addWidget(self.tabs, 1)
         page = QWidget(); root = QVBoxLayout(page)
+        root.setContentsMargins(12, 12, 12, 12)
         self.tabs.addTab(page, "🎮 " + tx("Controles e idioma"))
-        hdr = QLabel("<h2>🏁 Mario Kart Arcade GP DX</h2>" +
-                     tx("Clique em <b>＋</b> e aperte o botão / mova o eixo. Cada ação aceita vários controles "
-                        "(⌨ teclado · 🎮 controle Xbox/PlayStation · 🕹 volante/joystick). "
-                        "As mudanças valem na hora, até com o jogo aberto.") + "<br><small>" +
-                     tx("No controle: direcional navega · A aperta / marca · B fecha listas · "
-                        "LB / RB trocam de aba · ◀ ▶ mexem nos controles deslizantes.") + "</small>")
-        hdr.setWordWrap(True); root.addWidget(hdr)
+        header = QFrame(); header.setProperty("role", "strip")
+        hl = QVBoxLayout(header); hl.setContentsMargins(14, 10, 14, 10); hl.setSpacing(2)
+        h_title = QLabel("🏁 Mario Kart Arcade GP DX"); h_title.setProperty("role", "h1")
+        h_main = QLabel(tx("Clique em <b>＋</b> e aperte o botão / mova o eixo. Cada ação aceita vários controles "
+                           "(⌨ teclado · 🎮 controle Xbox/PlayStation · 🕹 volante/joystick). "
+                           "As mudanças valem na hora, até com o jogo aberto."))
+        h_main.setWordWrap(True)
+        h_hint = QLabel(tx("No controle: direcional navega · A aperta / marca · B fecha listas · "
+                           "LB / RB trocam de aba · ◀ ▶ mexem nos controles deslizantes."))
+        h_hint.setWordWrap(True); h_hint.setProperty("role", "faint")
+        hl.addWidget(h_title); hl.addWidget(h_main); hl.addWidget(h_hint)
+        root.addWidget(header)
 
         body = QHBoxLayout(); root.addLayout(body, 1)
         # coluna esquerda: ações
@@ -1609,7 +1625,7 @@ class MainWindow(QMainWindow):
         self.profile_prefix.toggled.connect(self.profile_prefix_changed)
         pl.addWidget(self.profile_prefix)
         self.profile_note = QLabel(); self.profile_note.setWordWrap(True)
-        self.profile_note.setStyleSheet("color:#aaa")
+        self.profile_note.setProperty("role", "muted")
         pl.addWidget(self.profile_note)
         self.profile_combo.currentIndexChanged.connect(self.refresh_profile_row)
         self.reload_profiles()
@@ -1632,7 +1648,7 @@ class MainWindow(QMainWindow):
             b_nb = QPushButton(tx("Procurar…")); b_nb.clicked.connect(self.browse_native)
             nb_row = QHBoxLayout(); nb_row.addWidget(self.native_binary, 1); nb_row.addWidget(b_nb)
             self.native_status = QLabel(); self.native_status.setWordWrap(True)
-            self.native_status.setStyleSheet("color:#aaa")
+            self.native_status.setProperty("role", "muted")
             nl.addWidget(QLabel(tx("Backend")), 0, 0); nl.addWidget(self.backend, 0, 1)
             nl.addWidget(QLabel(tx("Runtime nativo")), 1, 0); nl.addLayout(nb_row, 1, 1)
             nl.addWidget(self.native_status, 2, 0, 1, 2)
@@ -1645,7 +1661,12 @@ class MainWindow(QMainWindow):
         body.addWidget(scroll, 5)
 
         # coluna direita: teste ao vivo, opções, idioma
-        side = QVBoxLayout(); body.addLayout(side, 3)
+        side_scroll = QScrollArea(); side_scroll.setWidgetResizable(True)
+        side_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        side_host = QWidget(); side = QVBoxLayout(side_host)
+        side.setContentsMargins(0, 0, 0, 0)
+        side_scroll.setWidget(side_host)
+        body.addWidget(side_scroll, 3)
         live = QGroupBox(tx("Teste ao vivo (como o jogo vai ler)")); lv = QVBoxLayout(live); ll = QGridLayout(); lv.addLayout(ll)
         self.m_steer = Meter(True); self.m_gas = Meter(); self.m_brake = Meter()
         ll.addWidget(QLabel(tx("Volante")), 0, 0); ll.addWidget(self.m_steer, 0, 1)
@@ -1656,7 +1677,7 @@ class MainWindow(QMainWindow):
         for l in self.lamps.values(): lamps.addWidget(l)
         ll.addLayout(lamps, 3, 0, 1, 2)
         self.devices = QLabel(tx("Procurando controles…")); self.devices.setWordWrap(True)
-        self.devices.setStyleSheet("color:#aaa")
+        self.devices.setProperty("role", "muted")
         lv.addWidget(self.devices)
         side.addWidget(live)
 
@@ -1903,28 +1924,35 @@ class MainWindow(QMainWindow):
         lg.addWidget(self.rb_en); lg.addWidget(self.rb_jp)
         self.lang_btn = QPushButton(tx("Aplicar idioma")); self.lang_btn.clicked.connect(self.apply_lang)
         lg.addWidget(self.lang_btn)
-        self.lang_log = QLabel(""); self.lang_log.setWordWrap(True); self.lang_log.setStyleSheet("color:#aaa")
+        self.lang_log = QLabel(""); self.lang_log.setWordWrap(True); self.lang_log.setProperty("role", "muted")
         lg.addWidget(self.lang_log)
         side.addWidget(lang)
         self.refresh_lang()
         side.addStretch(1)
 
-        btns = QHBoxLayout()
-        self.status = QLabel(""); btns.addWidget(self.status, 1)
+        btns = QHBoxLayout(); btns.setSpacing(8)
+        self.status = QLabel(""); self.status.setProperty("role", "muted"); btns.addWidget(self.status, 1)
         self.banapass = BanapassTab(self)
-        self.tabs.addTab(self.banapass, "💳 Banapass")
+        self.tabs.addTab(self._scrolled(self.banapass), "💳 Banapass")
         self.account = AccountSyncTab(self)
         self.tabs.addTab(self.account, "☁ " + tx("Conta e sincronização"))
         self.clone_tab = CloneTab(self)
-        self.tabs.addTab(self.clone_tab, "👥 " + tx("Batalhas de clone"))
+        self.tabs.addTab(self._scrolled(self.clone_tab), "👥 " + tx("Batalhas de clone"))
         b_def = QPushButton(tx("Restaurar padrão")); b_def.clicked.connect(self.defaults)
+        b_def.setProperty("ghost", True)
         self.b_save = QPushButton(tx("Salvar")); self.b_save.clicked.connect(self.save)
         b_play = QPushButton("▶  " + tx("Jogar")); b_play.clicked.connect(self.play)
-        b_play.setStyleSheet("QPushButton{background:#e62828;color:white;font-weight:700;padding:6px 18px;border-radius:6px;}")
+        b_play.setProperty("primary", True); b_play.setProperty("big", True)
         for b in (b_def, self.b_save, b_play): btns.addWidget(b)
+        outer.setContentsMargins(12, 10, 12, 10); outer.setSpacing(10)
         outer.addLayout(btns)
         self.setCentralWidget(central)
-        self.resize(1180, 760)
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            area = screen.availableGeometry()
+            self.resize(min(1180, max(900, area.width() - 40)), min(760, max(560, area.height() - 60)))
+        else:
+            self.resize(1180, 760)
         from .padnav import PadNavigator
         self.nav = PadNavigator(self, self.tabs,
                                 busy=lambda: isinstance(QApplication.activeModalWidget(), CaptureDialog))
@@ -1940,6 +1968,15 @@ class MainWindow(QMainWindow):
             b.setFocusPolicy(Qt.NoFocus)
 
     # -------------------------------------------------- ini
+    @staticmethod
+    def _scrolled(widget):
+        """A tab whose content can be taller than a 720p screen scrolls instead
+        of forcing the whole window to grow."""
+        sc = QScrollArea(); sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setWidget(widget)
+        return sc
+
     def load_ini(self):
         if os.path.exists(INI):
             try:
@@ -2377,16 +2414,8 @@ def main(argv=None):
     return app.exec()
 
 
-def apply_theme(app):
-    app.setStyle("Fusion")
-    pal = QPalette()
-    for role, c in [(QPalette.Window, "#1e1e24"), (QPalette.WindowText, "#eee"), (QPalette.Base, "#26262e"),
-                    (QPalette.AlternateBase, "#2c2c35"), (QPalette.Text, "#eee"), (QPalette.Button, "#2f2f3a"),
-                    (QPalette.ButtonText, "#eee"), (QPalette.Highlight, "#e62828"), (QPalette.HighlightedText, "#fff"),
-                    (QPalette.ToolTipBase, "#2f2f3a"), (QPalette.ToolTipText, "#eee")]:
-        pal.setColor(role, QColor(c))
-    pal.setColor(QPalette.PlaceholderText, QColor("#888"))
-    app.setPalette(pal)
+def apply_theme(app, game_dirs=None):
+    return arcade_theme.apply_theme(app, game_dirs or [paths.GAME, paths.DATA])
 
 
 
