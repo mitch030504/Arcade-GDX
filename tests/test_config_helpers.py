@@ -50,6 +50,24 @@ class TestConfigHelpers(unittest.TestCase):
         st2.update({"joys": [{"i": 0, "axes": [0, -1.0, 1.0, 0, 0, 0], "b": 0, "pov": -1}]})
         self.assertEqual(st2.eval("JOY0:A2~", 12)[0], 0.0)
 
+    def test_pedal_sensitivity_clamps_to_the_tp_scale(self):
+        f = config.pedal_sensitivity
+        # Boundaries and the TP default.
+        self.assertEqual(f(1), 1)
+        self.assertEqual(f(10), 10)
+        self.assertEqual(f(255), 255)
+        # Out of range clamps to the nearest end.
+        self.assertEqual(f(0), 1)
+        self.assertEqual(f(-4), 1)
+        self.assertEqual(f(256), 255)
+        self.assertEqual(f(9999), 255)
+        # Junk falls back to instant (255), like the hook's INI parser.
+        self.assertEqual(f("junk"), 255)
+        self.assertEqual(f(""), 255)
+        self.assertEqual(f(None), 255)
+        # Numeric strings and whitespace parse.
+        self.assertEqual(f(" 42 "), 42)
+
     def test_full_axis_deadzone_is_continuous(self):
         st = config.InputState()
         st.update({"pads": [{"i": 0, "b": 0, "lx": 0.121, "ly": 0, "rx": 0, "ry": 0, "lt": 0, "rt": 0}]})

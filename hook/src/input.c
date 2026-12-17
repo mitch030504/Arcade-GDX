@@ -40,7 +40,7 @@ static binding binds[A_COUNT][MAXB];
 static int nbinds[A_COUNT];
 
 enum { PEDALS_SEPARATE, PEDALS_COMBINED };
-static int ch_steer, ch_gas, ch_brake, deadzone_pct, steer_sens, only_focus, inv_gas, inv_brake;
+static int ch_steer, ch_gas, ch_brake, deadzone_pct, steer_sens, pedal_sens, only_focus, inv_gas, inv_brake;
 static int pedal_mode, combined_joy, combined_axis, combined_invert, combined_rest_set;
 static float combined_rest;
 static int prefer_wheel, input_log, has_wheel;
@@ -224,6 +224,12 @@ void config_load(void) {
     input_log = cfg_int("Debug", "InputLog", 0) ? 1 : 0;
     deadzone_pct = cfg_int("Analog", "DeadzonePercent", 12);
     steer_sens = cfg_int("Analog", "KeyboardSteerSpeed", 6);
+    {
+        int raw = cfg_int("Analog", "KeyboardPedalSpeed", 255);
+        pedal_sens = input_pedal_sensitivity(raw);
+        if (pedal_sens != raw)
+            hlog("config: [Analog] KeyboardPedalSpeed=%d fora de 1..255; usando %d", raw, pedal_sens);
+    }
     only_focus = cfg_int("General", "InputOnlyWhenFocused", 1);
     inv_gas = cfg_int("Analog", "InvertGas", 0);
     inv_brake = cfg_int("Analog", "InvertBrake", 0);
@@ -524,15 +530,20 @@ static float eval(const binding *b, int focused, float *full, int *has_full, int
     return 0;
 }
 
-static float action(int a, int focused, float *full, int *has_full) {
-    float best = 0, f = 0; int hf = 0;
+static float action(int a, int focused, float *full, int *has_full, float *digital) {
+    float best = 0, f = 0, dig = 0; int hf = 0;
     int ignore_pad_full = prefer_wheel && has_wheel &&
         (a == A_STEER || a == A_STEER_L || a == A_STEER_R);
     for (int i = 0; i < nbinds[a]; i++) {
-        float v = eval(&binds[a][i], focused, &f, &hf, ignore_pad_full);
-        if (v > best) best = v;
+        const binding *b = &binds[a][i];
+        float v = eval(b, focused, &f, &hf, ignore_pad_full);
+        // digital sources (keys, pad/joystick buttons, POV) feed the pedal ramp
+        if (b->type == BT_KEY || b->type == BT_PADBTN || b->type == BT_JOYBTN || b->type == BT_JOYPOV) {
+            if (v > dig) dig = v;
+        } else if (v > best) best = v;
     }
     if (full) { *full = f; *has_full = hf; }
+    if (digital) *digital = dig;
     return best;
 }
 
@@ -652,9 +663,10 @@ void input_poll(input_state *s) {
     has_wheel = prefer_wheel && detect_wheel();
     int fg = only_focus ? foreground() : 1;
     float val[A_COUNT] = {0}; float steer_full = 0; int has_full = 0;
+    float digital[A_COUNT] = {0};
     for (int a = 0; a < A_COUNT; a++) {
         float f = 0; int hf = 0;
-        val[a] = action(a, fg, &f, &hf);
+        val[a] = action(a, fg, &f, &hf, &digital[a]);
         if (hf && fabsf(f) > fabsf(steer_full) && (a == A_STEER || a == A_STEER_L || a == A_STEER_R)) { steer_full = f; has_full = 1; }
     }
     if (pedal_mode == PEDALS_COMBINED) {
@@ -671,6 +683,14 @@ void input_poll(input_state *s) {
             if (g > val[A_GAS]) val[A_GAS] = g;
             if (b > val[A_BRAKE]) val[A_BRAKE] = b;
         }
+    }
+    // Keyboard/button pedals ramp on the TP sensitivity scale (1..255);
+    // wheel pedal axes, triggers and the combined axis stay direct.
+    static float pedal_ramp[2]; // 0 = gas, 1 = brake
+    for (int p = 0; p < 2; p++) {
+        int a = p ? A_BRAKE : A_GAS;
+        pedal_ramp[p] = input_pedal_step(pedal_ramp[p], digital[a] > 0.5f, pedal_sens);
+        if (pedal_ramp[p] > val[a]) val[a] = pedal_ramp[p];
     }
     int on[A_COUNT];
     for (int a = 0; a < A_COUNT; a++) on[a] = val[a] > 0.5f;

@@ -75,6 +75,48 @@ int main(void)
     assert(nearf(input_centre_axis(-1.0f, 0.1f), -1.0f, 1e-6f));
     assert(nearf(input_centre_axis(0.55f, 0.1f), 0.5f, 1e-5f));
 
+    // Keyboard/button pedal sensitivity: TP 1..255 scale, out-of-range clamps.
+    assert(input_pedal_sensitivity(-5) == 1);
+    assert(input_pedal_sensitivity(0) == 1);
+    assert(input_pedal_sensitivity(1) == 1);
+    assert(input_pedal_sensitivity(10) == 10);
+    assert(input_pedal_sensitivity(255) == 255);
+    assert(input_pedal_sensitivity(256) == 255);
+    assert(input_pedal_sensitivity(9999) == 255);
+
+    // 255 is instant: one tick to full press and one tick back to rest.
+    assert(nearf(input_pedal_step(0.0f, 1, 255), 1.0f, 1e-6f));
+    assert(nearf(input_pedal_step(1.0f, 0, 255), 0.0f, 1e-6f));
+
+    // 1 is the slowest: 255 ticks to full, 255 ticks back down.
+    float ramp = 0.0f;
+    for (int i = 0; i < 254; i++) {
+        ramp = input_pedal_step(ramp, 1, 1);
+        assert(ramp < 1.0f);
+    }
+    ramp = input_pedal_step(ramp, 1, 1);
+    assert(nearf(ramp, 1.0f, 1e-6f));
+    for (int i = 0; i < 254; i++) {
+        ramp = input_pedal_step(ramp, 0, 1);
+        assert(ramp > 0.0f);
+    }
+    ramp = input_pedal_step(ramp, 0, 1);
+    assert(nearf(ramp, 0.0f, 1e-6f));
+
+    // TP's default 10 reaches full on the 26th tick (25 * 10 / 255 is short).
+    ramp = 0.0f;
+    for (int i = 0; i < 25; i++) ramp = input_pedal_step(ramp, 1, 10);
+    assert(nearf(ramp, 250.0f / 255.0f, 1e-5f));
+    ramp = input_pedal_step(ramp, 1, 10);
+    assert(nearf(ramp, 1.0f, 1e-6f));
+
+    // Out-of-range sensitivity clamps inside the ramp too, and a bad current
+    // value cannot leave the 0..1 range.
+    assert(nearf(input_pedal_step(0.0f, 1, 0), 1.0f / 255.0f, 1e-6f));
+    assert(nearf(input_pedal_step(0.0f, 1, 999), 1.0f, 1e-6f));
+    assert(nearf(input_pedal_step(-1.0f, 0, 255), 0.0f, 1e-6f));
+    assert(nearf(input_pedal_step(2.0f, 1, 255), 1.0f, 1e-6f));
+
     printf("input_map_test: all checks passed\n");
     return 0;
 }

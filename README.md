@@ -146,6 +146,12 @@ release in case your system has none.
 | Test / Service (operator menu) | F1 / F2 | — |
 | Learn analog range (wheel/pedals) | F10 | — |
 
+Keyboard and button pedals ramp towards full press instead of switching instantly:
+`[Analog] KeyboardPedalSpeed` is the TeknoParrot 1–255 sensitivity scale (255, the default, is
+instant and keeps the old feel; 10 is TeknoParrot's default; 1 is the slowest, 255 polls to full).
+It only applies to digital pedal bindings (`KEY:`, pad buttons, joystick buttons/POV); wheel pedal
+axes, triggers and the combined pedal axis are read directly.
+
 To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; navigate with **W / S**
 (or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F2. Change them in
 **Controls & Banapass** (`ArcadeGDX --config`).

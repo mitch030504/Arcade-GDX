@@ -321,6 +321,7 @@ EN = {
     "Ajustes": "Settings",
     "Zona morta dos eixos": "Axis dead zone",
     "Velocidade do volante\nno teclado/botões": "Steering speed\nwith keys/buttons",
+    "Velocidade dos pedais\nno teclado/botões": "Pedal speed\nwith keys/buttons",
     "Ler o teclado só com a janela do jogo em foco": "Read the keyboard only while the game window is focused",
     "Opções do jogo": "Game options",
     "Itens de código promocional (QR) liberados": "QR promo items unlocked",

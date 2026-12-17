@@ -196,6 +196,19 @@ def pedal_travel(v, rest, direction=0):
     return max(0.0, min(1.0, abs(d) / span))
 
 
+def pedal_sensitivity(value):
+    """KeyboardPedalSpeed on the TeknoParrot 1..255 scale.
+
+    255 (the default) is instant, 10 is TeknoParrot's default, 1 is the
+    slowest. Out-of-range numbers clamp; junk falls back to instant.
+    """
+    try:
+        value = int(str(value).strip())
+    except (TypeError, ValueError):
+        return 255
+    return max(1, min(255, value))
+
+
 class InputState:
     """Estado atual vindo do helper + teclado da janela."""
     def __init__(self):
@@ -1701,6 +1714,10 @@ class MainWindow(QMainWindow):
         self.prefer_wheel.setChecked(self.cfg.getint("General", "PreferWheel", fallback=1) == 1)
         self.prefer_wheel.toggled.connect(self.on_opt)
         ol.addWidget(self.prefer_wheel, 10, 0, 1, 3)
+        self.pedal_speed = QSlider(Qt.Horizontal); self.pedal_speed.setRange(1, 255)
+        self.pedal_speed.setValue(pedal_sensitivity(self.cfg.get("Analog", "KeyboardPedalSpeed", fallback=255)))
+        self.pedal_speed_l = QLabel(); self.pedal_speed.valueChanged.connect(self.on_opt)
+        ol.addWidget(QLabel(tx("Velocidade dos pedais\nno teclado/botões")), 11, 0); ol.addWidget(self.pedal_speed, 11, 1); ol.addWidget(self.pedal_speed_l, 11, 2)
         self.on_opt(init=True)
         side.addWidget(opt)
 
@@ -1938,6 +1955,7 @@ class MainWindow(QMainWindow):
             self.cfg.set("Bindings", key, ", ".join(r.bindings))
         self.cfg.set("Analog", "DeadzonePercent", str(self.dead.value()))
         self.cfg.set("Analog", "KeyboardSteerSpeed", str(self.speed.value()))
+        self.cfg.set("Analog", "KeyboardPedalSpeed", str(self.pedal_speed.value()))
         if hasattr(self, "analog"):
             for key, box in self.analog.items(): self.cfg.set("Analog", key, str(box.value()))
         self.cfg.set("General", "InputOnlyWhenFocused", "1" if self.focus.isChecked() else "0")
@@ -2061,6 +2079,7 @@ class MainWindow(QMainWindow):
     def on_opt(self, *_, init=False):
         self.dead_l.setText(f"{self.dead.value()}%")
         self.speed_l.setText(str(self.speed.value()))
+        self.pedal_speed_l.setText(str(self.pedal_speed.value()))
         if hasattr(self, "f_gain_l"): self.f_gain_l.setText(f"{self.f_gain.value()}%")
         if not init: self.save()
 
@@ -2069,6 +2088,7 @@ class MainWindow(QMainWindow):
             return
         for key, r in self.rows.items(): r.set_bindings(parse_list(DEFAULTS[key]))
         self.dead.setValue(12); self.speed.setValue(6); self.focus.setChecked(True)
+        if hasattr(self, "pedal_speed"): self.pedal_speed.setValue(255)
         self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(True)
         if hasattr(self, "cam_qr"):
             self.cam_qr.setChecked(True); self.cam_qr_interval.setValue(6)

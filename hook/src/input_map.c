@@ -92,6 +92,20 @@ float input_pedal_rest(float sample)
     return clampf(sample, -1.f, 1.f);
 }
 
+int input_pedal_sensitivity(int value)
+{
+    if (value < 1) return 1;
+    if (value > 255) return 255;
+    return value;
+}
+
+float input_pedal_step(float current, int pressed, int sensitivity)
+{
+    float step = input_pedal_sensitivity(sensitivity) / 255.f;
+    current = clampf(current, 0.f, 1.f);
+    return clampf(pressed ? current + step : current - step, 0.f, 1.f);
+}
+
 /* Case-insensitive compare of s[0..n) with a NUL-terminated name. */
 static int name_eq(const char *s, int n, const char *name)
 {

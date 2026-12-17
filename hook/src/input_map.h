@@ -29,6 +29,15 @@ void input_combined_pedals(float v, float rest, int invert,
  * near either endpoint to that endpoint, keep a mid-range offset. */
 float input_pedal_rest(float sample);
 
+/* TeknoParrot "Keyboard/Button Axis Pedal Sensitivity": the 1..255 scale,
+ * 255 = full travel in one poll tick. Out-of-range values clamp into it. */
+int input_pedal_sensitivity(int value);
+
+/* One poll tick of the digital (keyboard/button) pedal ramp: `current` 0..1
+ * rises while `pressed` and falls back otherwise, by sensitivity/255 per tick.
+ * Analog pedal sources (wheel axes, triggers, combined axis) bypass this. */
+float input_pedal_step(float current, int pressed, int sensitivity);
+
 /* Decode the live JVS player snapshot ([[0xEC3728]] + 0x300, 0x2EC bytes) into
  * the drive-board switch bytes board+0x15C..0x162, in that order.  This is the
  * guest's own conversion from 0x5F63C0 (0x5F69EA): every field is a setne
