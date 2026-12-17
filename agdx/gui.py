@@ -240,9 +240,13 @@ class Builder(QMainWindow):
         QMessageBox.information(self, paths.APP, tr("Shortcut added to your applications menu."))
 
 
-def main():
+def main(start_minimized=False):
     app = QApplication.instance() or QApplication(sys.argv)
     from .config import apply_theme
     apply_theme(app)
-    w = Builder(); w.show()
+    w = Builder()
+    if start_minimized:
+        w.showMinimized()
+    else:
+        w.show()
     return app.exec()

@@ -106,6 +106,28 @@ and once built the game keeps playing even if you move or delete your own copy.
 4. Press **Play**. Later you can start the game directly with `ArcadeGDX --play`, or add a menu
    shortcut with the ⭐ button.
 
+### Launcher flags (scripts and front-ends)
+
+Two switches mirror TeknoParrot's launcher:
+
+| Flag | What it does |
+| --- | --- |
+| `--startMinimized` | Opens the Arcade GDX window minimized (taskbar) instead of in front. Building and playing from it are unchanged, and the window is also minimized when `--play` falls back to it because nothing is built yet. |
+| `--emuonly` | No window at all: runs the game that is already built, with the same flow as `--play`. If it is not built, it prints a message and exits with code `2` instead of opening the builder. Combine it with `--profile NAME` and `--lang=en\|ja` for a front-end or a script. |
+
+Both are off by default and `--startMinimized` has no effect with `--emuonly`
+(there is no window). To make one the default for every start, add it to
+`arcadegdx.ini`; a switch on the command line still turns it on:
+
+```ini
+[Arcade GDX]
+StartMinimized = 1
+EmuOnly = 1
+```
+
+`EmuOnly` only affects a normal launcher start: an explicit command
+(`--prepare`, `--config`, `profiles ...`) still runs.
+
 ## Requirements
 
 | | Linux | Windows |
@@ -712,7 +734,8 @@ recompdata/                ← next to the program, or the folder RecompLauncher
 ├── cache/                 the downloaded translation
 ├── english-backup/        original bytes, to switch back to Japanese
 ├── server.log             local Banapass server log
-└── arcadegdx.ini          the folder of your copy and the language
+└── arcadegdx.ini          the folder of your copy, the language and launcher defaults
+                           (`StartMinimized`, `EmuOnly`; see Launcher flags)
 ```
 
 ## Profiles (settings, saves and Wine prefix)

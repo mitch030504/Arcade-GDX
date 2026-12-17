@@ -5,11 +5,15 @@
            [--lang=en|ja] [--force]       without --game: build again from the game it keeps
            [--accept-microsoft-runtimes]  Linux: lets winetricks install DirectX 9 / VC++ 2010 in Wine
   ArcadeGDX --play [--lang=en|ja]         play (builds first if needed)
+  ArcadeGDX --emuonly                    play without the window: runs the game that is
+                                           already built (exit code 2 if it is not)
   ArcadeGDX --config                      controls, Banapass cards and options
+  --startMinimized                        open the window minimized (no effect with --emuonly)
   --data DIR                              where everything goes (default: recompdata beside the program;
                                           RecompLauncher passes its own)
   --profile NAME                          use a named game profile (settings, saves and Wine prefix)
                                           under DIR/profiles; "default" is DIR itself
+Launcher defaults: [Arcade GDX] StartMinimized/EmuOnly in arcadegdx.ini (a switch wins).
 Profiles: profiles list|show|create|duplicate|rename|delete|prefix (see agdx/profiles.py).
 Internal: server, popup card|pause, english apply|revert|status.
 Test Mode record: testmode list|verify|backup|edit (operator settings, see agdx/testmode.py).
@@ -85,6 +89,32 @@ def _pop_all(argv, flag):
         last = v
 
 
+def _int_setting(text, default=0):
+    try:
+        return int(str(text).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def launch_options(argv, setting):
+    """Pops --startMinimized/--emuonly; returns (start_minimized, emuonly).
+
+    A switch on the command line always turns its option on. Without it,
+    [Arcade GDX] StartMinimized/EmuOnly in arcadegdx.ini is the default
+    (0 when absent or not 1).
+    """
+    minimized = bool(_pop(argv, "--startMinimized"))
+    emuonly = bool(_pop(argv, "--emuonly"))
+    return (_int_setting(setting("StartMinimized", "0")) == 1 or minimized,
+            _int_setting(setting("EmuOnly", "0")) == 1 or emuonly)
+
+
+def _not_prepared():
+    print("--emuonly: the game is not built yet; run ArcadeGDX --prepare or open "
+          "ArcadeGDX and press Build first.", file=sys.stderr)
+    return 2
+
+
 def main(argv=None):
     _fix_stdio()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -114,6 +144,9 @@ def main(argv=None):
                 return 2
             name = found
         paths.use_profile(name)
+
+    from . import prepare
+    start_minimized, emuonly = launch_options(argv, prepare.setting)
 
     sub = argv[0] if argv and not argv[0].startswith("-") else None
     if sub == "server":
@@ -158,7 +191,6 @@ def main(argv=None):
             print(f"Cards and saves copied from the previous Arcade GDX folder: {moved}")
     lang = _pop_all(argv, "--lang")
     if _pop(argv, "--prepare"):
-        from . import prepare
         game = _pop(argv, "--game", True)
         force = bool(_pop(argv, "--force"))
         accept = bool(_pop(argv, "--accept-microsoft-runtimes"))
@@ -168,14 +200,18 @@ def main(argv=None):
     if _pop(argv, "--config"):
         from . import config
         return config.main() or 0
-    if _pop(argv, "--play"):
+    if _pop(argv, "--play") or emuonly:
         from . import play
+        if emuonly and not prepare.is_built():
+            return _not_prepared()
         rc = play.play(lang, argv)
         if rc is not None:
             return rc
+        if emuonly:
+            return _not_prepared()          # play() only returns None when nothing is built
         # nothing built yet and no copy known: open the window to pick it
     from . import gui
-    return gui.main() or 0
+    return gui.main(start_minimized=start_minimized) or 0
 
 
 if __name__ == "__main__":
