@@ -29,7 +29,7 @@ static const char *anames[A_COUNT] = { "Steer", "SteerLeft", "SteerRight", "Gas"
 static const char *adef[A_COUNT] = {
     "PAD:LX, JOY0:A1", "KEY:LEFT", "KEY:RIGHT", "KEY:UP, PAD:RT, JOY0:A2~", "KEY:DOWN, PAD:LT, JOY0:A3~",
     "KEY:SPACE, PAD:A", "KEY:ENTER, PAD:START",
-    "KEY:5, PAD:BACK", "KEY:F1", "KEY:F2", "KEY:F3, PAD:LB", "KEY:W, PAD:DPAD_UP", "KEY:S, PAD:DPAD_DOWN",
+    "KEY:5, PAD:BACK", "KEY:F1", "KEY:F3", "KEY:F2, PAD:LB", "KEY:W, PAD:DPAD_UP", "KEY:S, PAD:DPAD_DOWN",
     "KEY:A, PAD:DPAD_LEFT", "KEY:D, PAD:DPAD_RIGHT", "KEY:Q, PAD:B", "", "KEY:R, PAD:Y", "KEY:E, PAD:X" };
 
 enum { BT_KEY, BT_PADBTN, BT_PADAXIS, BT_JOYBTN, BT_JOYAXIS, BT_JOYPOV };
@@ -223,7 +223,7 @@ void config_load(void) {
     prefer_wheel = cfg_int("General", "PreferWheel", 1) ? 1 : 0;
     input_log = cfg_int("Debug", "InputLog", 0) ? 1 : 0;
     deadzone_pct = cfg_int("Analog", "DeadzonePercent", 12);
-    steer_sens = cfg_int("Analog", "KeyboardSteerSpeed", 6);
+    steer_sens = input_steer_sensitivity(cfg_int("Analog", "KeyboardSteerSpeed", 10));
     {
         int raw = cfg_int("Analog", "KeyboardPedalSpeed", 255);
         pedal_sens = input_pedal_sensitivity(raw);

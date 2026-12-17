@@ -99,6 +99,13 @@ int input_pedal_sensitivity(int value)
     return value;
 }
 
+int input_steer_sensitivity(int value)
+{
+    if (value < 1) return 1;
+    if (value > 127) return 127;
+    return value;
+}
+
 float input_pedal_step(float current, int pressed, int sensitivity)
 {
     float step = input_pedal_sensitivity(sensitivity) / 255.f;

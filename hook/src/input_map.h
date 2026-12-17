@@ -33,6 +33,11 @@ float input_pedal_rest(float sample);
  * 255 = full travel in one poll tick. Out-of-range values clamp into it. */
 int input_pedal_sensitivity(int value);
 
+/* TeknoParrot "Keyboard/Button Axis Wheel Sensitivity": the 1..127 scale,
+ * 10 = TeknoParrot's default and higher = faster steering ramp.
+ * Out-of-range values clamp into it. */
+int input_steer_sensitivity(int value);
+
 /* One poll tick of the digital (keyboard/button) pedal ramp: `current` 0..1
  * rises while `pressed` and falls back otherwise, by sensitivity/255 per tick.
  * Analog pedal sources (wheel axes, triggers, combined axis) bypass this. */

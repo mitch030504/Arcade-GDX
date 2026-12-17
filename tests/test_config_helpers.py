@@ -68,6 +68,24 @@ class TestConfigHelpers(unittest.TestCase):
         # Numeric strings and whitespace parse.
         self.assertEqual(f(" 42 "), 42)
 
+    def test_steer_sensitivity_clamps_to_the_tp_scale(self):
+        f = config.steer_sensitivity
+        # Boundaries and the TP default.
+        self.assertEqual(f(1), 1)
+        self.assertEqual(f(10), 10)
+        self.assertEqual(f(127), 127)
+        # Out of range clamps to the nearest end.
+        self.assertEqual(f(0), 1)
+        self.assertEqual(f(-4), 1)
+        self.assertEqual(f(128), 127)
+        self.assertEqual(f(9999), 127)
+        # Junk falls back to the TP default (10), like the hook's INI parser.
+        self.assertEqual(f("junk"), 10)
+        self.assertEqual(f(""), 10)
+        self.assertEqual(f(None), 10)
+        # Numeric strings and whitespace parse.
+        self.assertEqual(f(" 42 "), 42)
+
     def test_full_axis_deadzone_is_continuous(self):
         st = config.InputState()
         st.update({"pads": [{"i": 0, "b": 0, "lx": 0.121, "ly": 0, "rx": 0, "ry": 0, "lt": 0, "rt": 0}]})

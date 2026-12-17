@@ -208,8 +208,8 @@ class TestEnvMapping(IniCase):
         self.assertEqual((env["ES3_WIDTH"], env["ES3_HEIGHT"]), ("1360", "768"))
         self.assertEqual((env["ES3_OUTPUT_WIDTH"], env["ES3_OUTPUT_HEIGHT"]), ("1360", "768"))
         self.assertEqual(env["ES3_UI_ASPECT"], "pillarbox")
-        self.assertEqual(env["ES3_FFB_ENABLE"], "1")
-        self.assertEqual(env["ES3_FFB_GAIN"], "7000")
+        self.assertEqual(env["ES3_FFB_ENABLE"], "0")
+        self.assertNotIn("ES3_FFB_GAIN", env)
         self.assertEqual(env["ES3_DINPUT_DEADZONE"], "12")
 
     def test_ultrawide_stretch_and_fullscreen(self):
@@ -238,7 +238,7 @@ class TestEnvMapping(IniCase):
         env = native.env_overrides(self.parse("[Force]\nEnabled = 0\nGain = 55\n"))
         self.assertEqual(env["ES3_FFB_ENABLE"], "0")
         self.assertNotIn("ES3_FFB_GAIN", env)
-        env = native.env_overrides(self.parse("[Force]\nGain = 250\n"))
+        env = native.env_overrides(self.parse("[Force]\nEnabled = 1\nGain = 250\n"))
         self.assertEqual(env["ES3_FFB_GAIN"], "10000")
 
     def test_camera_maps_device_rotation_mirror_only_when_enabled(self):

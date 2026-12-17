@@ -94,7 +94,7 @@ class ChatVoiceConfig:
     quick_phrases: list[str] = field(
         default_factory=lambda: list(DEFAULT_QUICK_PHRASES))
     poll_seconds: float = 0.5
-    voice_mode: str = "off"            # off | listen | ptt | open
+    voice_mode: str = "ptt"            # off | listen | ptt | open
     voice_transport: str = "relay"     # relay | direct
     voice_port: int = 0                # 0 = ephemeral (direct), unused by relay
     voice_direct_host: str = "127.0.0.1"
@@ -158,7 +158,7 @@ def read_config(ini_path: str | None = None) -> ChatVoiceConfig:
     if poll < 0.1:
         raise ChatVoiceError("[Chat] PollSeconds must be >= 0.1")
 
-    mode_raw = get("Voice", "Mode", "off").lower()
+    mode_raw = get("Voice", "Mode", "ptt").lower()
     if mode_raw not in _VOICE_MODES:
         raise ChatVoiceError(
             f"[Voice] Mode must be off, listen, ptt or open (got {mode_raw!r})")

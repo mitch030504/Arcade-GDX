@@ -163,20 +163,23 @@ release in case your system has none.
 | Mario button (moves down in name entry and character select) | E | X |
 | Insert coin | 5 | Back / Select |
 | Start | Enter | Start |
-| Touch Banapass card | F3 | LB |
+| Touch Banapass card | F2 | LB |
 | Pause (keep playing / save and quit) | Enter + 5 | Start + Select |
-| Test / Service (operator menu) | F1 / F2 | — |
+| Test / Service (operator menu) | F1 / F3 | — |
 | Learn analog range (wheel/pedals) | F10 | — |
 
 Keyboard and button pedals ramp towards full press instead of switching instantly:
 `[Analog] KeyboardPedalSpeed` is the TeknoParrot 1–255 sensitivity scale (255, the default, is
 instant and keeps the old feel; 10 is TeknoParrot's default; 1 is the slowest, 255 polls to full).
 It only applies to digital pedal bindings (`KEY:`, pad buttons, joystick buttons/POV); wheel pedal
-axes, triggers and the combined pedal axis are read directly.
+axes, triggers and the combined pedal axis are read directly. Keyboard/button steering has its own
+ramp, `[Analog] KeyboardSteerSpeed`, on TeknoParrot's 1–127 wheel-sensitivity scale (10 is
+TeknoParrot's default, higher is faster); it only drives when no wheel axis is present.
 
 To open the Test Mode operator menu, hold **Test (F1)** for about 6 seconds; navigate with **W / S**
-(or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F2. Change them in
-**Controls & Banapass** (`ArcadeGDX --config`).
+(or the D-pad) and confirm with **Button1 (Q or controller B)**. **Service** is F3. Change them in
+**Controls & Banapass** (`ArcadeGDX --config`). F2 is the Banapass card key, the same shortcut
+TeknoParrot uses.
 
 Keep **Test** held while navigating the operator pages; releasing it closes the menu and writes the
 record (the guest triggers its exit path on Test release, after the 8-poll debounce). The menu
@@ -630,12 +633,12 @@ Turn them on in **Controls & Banapass** (Chat e voz online) or in
 Enabled = 1
 OpenKey = T
 QuickPhrase1 = Good luck!
-QuickPhrase2 = Nice!
-QuickPhrase3 = Watch out!
-QuickPhrase4 = Thanks!
+QuickPhrase2 = Good game!
+QuickPhrase3 = Nice race!
+QuickPhrase4 = One more?
 
 [Voice]
-Mode = off            ; off | listen | ptt | open
+Mode = ptt            ; off | listen | ptt | open (TeknoParrot's default is push-to-talk)
 Transport = relay     ; relay | direct
 Port = 0              ; direct only; 0 = automatic
 DirectHost = 127.0.0.1
@@ -708,6 +711,11 @@ online is still experimental (the seat networking path is Linux-first).
 Wheel/pedal bindings, rest polarity and the Thrustmaster T150 axis order are in
 [docs/wheel-t150.md](docs/wheel-t150.md) (the shipped `Gas`/`Brake` axes are
 swapped for the T150 under Wine/SDL).
+
+Force feedback is off by default, like TeknoParrot's opt-in FFB Blaster: enable
+it in **Controls & Banapass** (Force feedback) or set `[Force] Enabled = 1` to
+drive a PC wheel from the cabinet's drive-board force frames. With no wheel
+attached it does nothing either way.
 
 ## Public online server
 

@@ -37,7 +37,7 @@ from dataclasses import dataclass
 MAX_LINES = 200
 MAX_COMPOSER = 200
 AUTO_HIDE_SECONDS = 8.0
-DEFAULT_QUICK_PHRASES = ("Good luck!", "Nice!", "Watch out!", "Thanks!")
+DEFAULT_QUICK_PHRASES = ("Good luck!", "Good game!", "Nice race!", "One more?")
 DEFAULT_QUICK_KEYS = ("F5", "F6", "F7", "F8")
 
 

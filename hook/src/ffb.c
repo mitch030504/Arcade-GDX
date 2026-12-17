@@ -78,7 +78,7 @@ static void ffb_config(void) {
     lock();
     if (g_enabled < 0) {
         char sign[32];
-        g_enabled = cfg_int("Force", "Enabled", 1);
+        g_enabled = cfg_int("Force", "Enabled", 0);
         g_gain = clamp(cfg_int("Force", "Gain", 70), 0, 100);
         g_trace = cfg_int("Force", "Trace", 0);
         g_max_pos = clamp(cfg_int("Force", "MaxPosition", 1023), 0, 1023);

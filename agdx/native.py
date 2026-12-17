@@ -394,7 +394,7 @@ def env_overrides(ini=None, testmode_dir=None):
     if borderless in ("0", "1"):
         out["ES3_FULLSCREEN"] = "1"
 
-    if _flag(c, "Force", "Enabled", 1):
+    if _flag(c, "Force", "Enabled", 0):
         out["ES3_FFB_ENABLE"] = "1"
         gain = _clamp(_int(c, "Force", "Gain", 70), 0, 100)
         out["ES3_FFB_GAIN"] = str(gain * 100)      # percent -> 0..10000 nominal

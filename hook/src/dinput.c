@@ -190,7 +190,7 @@ static HRESULT WINAPI h_DirectInput8Create(HINSTANCE h, DWORD ver, REFIID iid, v
 
 void dinput_hooks(HMODULE exe) {
     hide_mode = cfg_int("General", "HideControllersFromDirectInput", 1);
-    ffb_keep_wheel = cfg_int("Force", "Enabled", 1);
+    ffb_keep_wheel = cfg_int("Force", "Enabled", 0);
     if (!hide_mode && !ffb_keep_wheel) return;
     HMODULE nt = GetModuleHandleA("ntdll.dll");
     if (hide_mode == 1 && nt && GetProcAddress(nt, "wine_get_version")) hide_mode = 2;

@@ -175,11 +175,11 @@ EN = {
     "Cada cartão é um <b>arquivo</b> (pasta <code>recompdata/cards</code>) com o seu próprio "
     "jogador e progresso, guardados pelo servidor local que o <b>▶ Jogar</b> liga junto com o jogo "
     "(nada é enviado para a internet). Escolha o cartão ativo e, quando o jogo pedir o Banapass, "
-    "aperte a tecla <b>Cartão</b> (padrão F3 / LB) ou o botão <b>Encostar cartão</b> aqui.":
+    "aperte a tecla <b>Cartão</b> (padrão F2 / LB) ou o botão <b>Encostar cartão</b> aqui.":
         "Each card is a <b>file</b> (folder <code>recompdata/cards</code>) with its own player and progress, "
         "kept by the local server that <b>▶ Play</b> starts with the game (nothing is sent to the internet). "
         "Pick the active card and, when the game asks for the Banapass, press the <b>Card</b> key "
-        "(F3 / LB by default) or the <b>Tap card</b> button here.",
+        "(F2 / LB by default) or the <b>Tap card</b> button here.",
     "＋ Novo cartão": "＋ New card",
     "Renomear": "Rename",
     "Excluir": "Delete",

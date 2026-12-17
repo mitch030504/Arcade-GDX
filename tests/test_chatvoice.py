@@ -191,7 +191,7 @@ class ChatOverlayTests(unittest.TestCase):
         for index, key in enumerate(("F5", "F6", "F7", "F8")):
             self.assertEqual(chat.key(key), ChatAction.QUICK_PHRASE)
             self.assertEqual(chat.take_outgoing(),
-                             ["Good luck!", "Nice!", "Watch out!", "Thanks!"][index])
+                             ["Good luck!", "Good game!", "Nice race!", "One more?"][index])
         self.assertFalse(chat.composing())
         chat.set_quick_phrases(["GG"])
         chat.key("F5")
@@ -837,8 +837,8 @@ class ChatVoiceConfigTests(unittest.TestCase):
         self.assertTrue(cfg.chat_enabled)
         self.assertEqual(cfg.open_key, "T")
         self.assertEqual(cfg.quick_phrases,
-                         ["Good luck!", "Nice!", "Watch out!", "Thanks!"])
-        self.assertEqual(cfg.voice_mode, "off")
+                         ["Good luck!", "Good game!", "Nice race!", "One more?"])
+        self.assertEqual(cfg.voice_mode, "ptt")
         self.assertEqual(cfg.voice_transport, "relay")
         self.assertEqual(cfg.voice_port, 0)
         self.assertEqual((cfg.ptt_key, cfg.cycle_key, cfg.mute_key),
@@ -853,7 +853,7 @@ class ChatVoiceConfigTests(unittest.TestCase):
         self.assertFalse(cfg.chat_enabled)
         self.assertEqual(cfg.open_key, "F9")
         self.assertEqual(cfg.quick_phrases[0], "GLHF!")
-        self.assertEqual(cfg.quick_phrases[1], "Nice!")     # default kept
+        self.assertEqual(cfg.quick_phrases[1], "Good game!")  # default kept
         self.assertEqual(cfg.poll_seconds, 0.25)
         self.assertEqual(cfg.voice_mode, "ptt")
         self.assertEqual(cfg.voice_transport, "direct")

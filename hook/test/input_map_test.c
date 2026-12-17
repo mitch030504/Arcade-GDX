@@ -84,6 +84,15 @@ int main(void)
     assert(input_pedal_sensitivity(256) == 255);
     assert(input_pedal_sensitivity(9999) == 255);
 
+    // Keyboard/button wheel sensitivity: TP 1..127 scale (10 = TP default).
+    assert(input_steer_sensitivity(-5) == 1);
+    assert(input_steer_sensitivity(0) == 1);
+    assert(input_steer_sensitivity(1) == 1);
+    assert(input_steer_sensitivity(10) == 10);
+    assert(input_steer_sensitivity(127) == 127);
+    assert(input_steer_sensitivity(128) == 127);
+    assert(input_steer_sensitivity(9999) == 127);
+
     // 255 is instant: one tick to full press and one tick back to rest.
     assert(nearf(input_pedal_step(0.0f, 1, 255), 1.0f, 1e-6f));
     assert(nearf(input_pedal_step(1.0f, 0, 255), 0.0f, 1e-6f));

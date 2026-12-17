@@ -58,7 +58,7 @@ ACTIONS = [
 DEFAULTS = {
     "Steer": "PAD:LX, JOY0:A1", "SteerLeft": "KEY:LEFT", "SteerRight": "KEY:RIGHT", "Gas": "KEY:UP, PAD:RT, JOY0:A2~",
     "Brake": "KEY:DOWN, PAD:LT, JOY0:A3~", "Item": "KEY:SPACE, PAD:A", "Start": "KEY:ENTER, PAD:START",
-    "Coin": "KEY:5, PAD:BACK", "Test": "KEY:F1", "Service": "KEY:F2", "Card": "KEY:F3, PAD:LB",
+    "Coin": "KEY:5, PAD:BACK", "Test": "KEY:F1", "Service": "KEY:F3", "Card": "KEY:F2, PAD:LB",
     "Up": "KEY:W, PAD:DPAD_UP", "Down": "KEY:S, PAD:DPAD_DOWN", "Left": "KEY:A, PAD:DPAD_LEFT",
     "Right": "KEY:D, PAD:DPAD_RIGHT", "Button1": "KEY:Q, PAD:B", "Button2": "", "Button3": "KEY:R, PAD:Y",
     "Mario": "KEY:E, PAD:X",
@@ -208,6 +208,19 @@ def pedal_sensitivity(value):
     except (TypeError, ValueError):
         return 255
     return max(1, min(255, value))
+
+
+def steer_sensitivity(value):
+    """KeyboardSteerSpeed on the TeknoParrot 1..127 scale.
+
+    10 is TeknoParrot's default, higher is faster. Out-of-range numbers
+    clamp; junk falls back to the default.
+    """
+    try:
+        value = int(str(value).strip())
+    except (TypeError, ValueError):
+        return 10
+    return max(1, min(127, value))
 
 
 class InputState:
@@ -549,7 +562,7 @@ class BanapassTab(QWidget):
         info = QLabel(tx("Cada cartão é um <b>arquivo</b> (pasta <code>recompdata/cards</code>) com o seu próprio "
                          "jogador e progresso, guardados pelo servidor local que o <b>▶ Jogar</b> liga junto com o jogo "
                          "(nada é enviado para a internet). Escolha o cartão ativo e, quando o jogo pedir o Banapass, "
-                         "aperte a tecla <b>Cartão</b> (padrão F3 / LB) ou o botão <b>Encostar cartão</b> aqui."))
+                         "aperte a tecla <b>Cartão</b> (padrão F2 / LB) ou o botão <b>Encostar cartão</b> aqui."))
         info.setWordWrap(True); root.addWidget(info)
 
         body = QHBoxLayout(); root.addLayout(body, 1)
@@ -1686,8 +1699,8 @@ class MainWindow(QMainWindow):
         self.dead.setValue(self.cfg.getint("Analog", "DeadzonePercent", fallback=12))
         self.dead_l = QLabel(); self.dead.valueChanged.connect(self.on_opt)
         ol.addWidget(QLabel(tx("Zona morta dos eixos")), 0, 0); ol.addWidget(self.dead, 0, 1); ol.addWidget(self.dead_l, 0, 2)
-        self.speed = QSlider(Qt.Horizontal); self.speed.setRange(1, 20)
-        self.speed.setValue(self.cfg.getint("Analog", "KeyboardSteerSpeed", fallback=6))
+        self.speed = QSlider(Qt.Horizontal); self.speed.setRange(1, 127)
+        self.speed.setValue(steer_sensitivity(self.cfg.get("Analog", "KeyboardSteerSpeed", fallback=10)))
         self.speed_l = QLabel(); self.speed.valueChanged.connect(self.on_opt)
         ol.addWidget(QLabel(tx("Velocidade do volante\nno teclado/botões")), 1, 0); ol.addWidget(self.speed, 1, 1); ol.addWidget(self.speed_l, 1, 2)
         self.focus = QCheckBox(tx("Ler o teclado só com a janela do jogo em foco"))
@@ -1801,7 +1814,7 @@ class MainWindow(QMainWindow):
         self.cv_voice_mode = QComboBox()
         for val, text in (("off", "Desligado"), ("listen", "Só ouvir"), ("ptt", "Apertar para falar (V)"), ("open", "Microfone aberto")):
             self.cv_voice_mode.addItem(tx(text), val)
-        cur_vm = self.cfg.get("Voice", "Mode", fallback="off").strip().lower()
+        cur_vm = self.cfg.get("Voice", "Mode", fallback="ptt").strip().lower()
         cur_vm = {"push-to-talk": "ptt", "open-mic": "open"}.get(cur_vm, cur_vm)
         self.cv_voice_mode.setCurrentIndex(max(0, self.cv_voice_mode.findData(cur_vm)))
         self.cv_voice_mode.setToolTip(tx("Nada é gravado: o microfone só abre enquanto transmite. F3 alterna o modo, F4 silencia."))
@@ -1904,7 +1917,7 @@ class MainWindow(QMainWindow):
 
         fg = QGroupBox(tx("Force feedback (volante)")); fl = QGridLayout(fg)
         self.f_force = QCheckBox(tx("Ativar force feedback"))
-        self.f_force.setChecked(self.cfg.getint("Force", "Enabled", fallback=1) == 1)
+        self.f_force.setChecked(self.cfg.getint("Force", "Enabled", fallback=0) == 1)
         self.f_force.toggled.connect(self.on_opt)
         fl.addWidget(self.f_force, 0, 0, 1, 3)
         self.f_gain = QSlider(Qt.Horizontal); self.f_gain.setRange(0, 100)
@@ -2124,13 +2137,13 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, tx("Restaurar padrão"), tx("Voltar todos os controles ao padrão?")) != QMessageBox.Yes:
             return
         for key, r in self.rows.items(): r.set_bindings(parse_list(DEFAULTS[key]))
-        self.dead.setValue(12); self.speed.setValue(6); self.focus.setChecked(True)
+        self.dead.setValue(12); self.speed.setValue(10); self.focus.setChecked(True)
         if hasattr(self, "pedal_speed"): self.pedal_speed.setValue(255)
         self.cam.setChecked(False); self.cam_rot.setCurrentIndex(0); self.cam_mirror.setChecked(True)
         if hasattr(self, "cam_qr"):
             self.cam_qr.setChecked(True); self.cam_qr_interval.setValue(6)
         if hasattr(self, "f_force"):
-            self.f_force.setChecked(True); self.f_gain.setValue(70); self.f_trace.setChecked(False)
+            self.f_force.setChecked(False); self.f_gain.setValue(70); self.f_trace.setChecked(False)
         if hasattr(self, "pedal_mode"):
             self.pedal_mode.setCurrentIndex(max(0, self.pedal_mode.findData("separate")))
             self.combined_axis.setValue(2); self.prefer_wheel.setChecked(True)
