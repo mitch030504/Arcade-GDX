@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <stdio.h>
 #include <stdint.h>
+#include "heapdbg.h"   // malloc/free do hook rastreados quando [Debug] HeapCheck = 1
 
 extern FILE *g_log;
 extern char g_dir[MAX_PATH];

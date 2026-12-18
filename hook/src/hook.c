@@ -329,7 +329,7 @@ static void (WINAPI *o_ExitProcess)(UINT);
 static BOOL (WINAPI *o_TerminateProcess)(HANDLE, UINT);
 static void (__cdecl *o_exit)(int);
 static void (__cdecl *o_abort)(void);
-static void WINAPI h_ExitProcess(UINT c) { hlog("ExitProcess(%u) chamado de %p", c, __builtin_return_address(0)); ffb_shutdown(); o_ExitProcess(c); }
+static void WINAPI h_ExitProcess(UINT c) { hlog("ExitProcess(%u) chamado de %p", c, __builtin_return_address(0)); heapdbg_summary(); ffb_shutdown(); o_ExitProcess(c); }
 static BOOL WINAPI h_TerminateProcess(HANDLE h, UINT c) {
     if (h == GetCurrentProcess() || GetProcessId(h) == GetCurrentProcessId()) {
         hlog("TerminateProcess(%u) chamado de %p", c, __builtin_return_address(0));
@@ -337,8 +337,8 @@ static BOOL WINAPI h_TerminateProcess(HANDLE h, UINT c) {
     }
     return o_TerminateProcess(h, c);
 }
-static void __cdecl h_exit(int c) { hlog("exit(%d) chamado de %p", c, __builtin_return_address(0)); ffb_shutdown(); o_exit(c); }
-static void __cdecl h_abort(void) { hlog("abort() chamado de %p", __builtin_return_address(0)); ffb_shutdown(); o_abort(); }
+static void __cdecl h_exit(int c) { hlog("exit(%d) chamado de %p", c, __builtin_return_address(0)); heapdbg_summary(); ffb_shutdown(); o_exit(c); }
+static void __cdecl h_abort(void) { hlog("abort() chamado de %p", __builtin_return_address(0)); heapdbg_summary(); ffb_shutdown(); o_abort(); }
 
 void exit_hooks(HMODULE exe) {
     iat_hook(exe, "KERNEL32.dll", "ExitProcess", (void*)h_ExitProcess, (void**)&o_ExitProcess);
@@ -469,6 +469,14 @@ static LONG WINAPI crash_logger(EXCEPTION_POINTERS *e) {
          e->ExceptionRecord->NumberParameters > 1 ? (void*)e->ExceptionRecord->ExceptionInformation[1] : NULL,
          c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
     hlog("  = %s (%s), thread %lu", w, fault_name(code), GetCurrentThreadId());
+    if (exe_va(at) == 0x401ef0 || exe_va(at) == 0x401ef5) {
+        // Censo do heap do exe (0x401e40): o PROCESS_HEAP_ENTRY que o HeapWalk
+        // devolveu fica em ebp-0x2c; e ele que aponta para a memoria invalida.
+        DWORD *e = (DWORD *)(c->Ebp - 0x2c);
+        if (!IsBadReadPtr(e, 0x2c))
+            hlog("  censo do heap: lpData=%p cbData=%08lx cbOverhead=%u iRegionIndex=%u wFlags=%04x committed=%lu uncommitted=%lu",
+                 (void *)e[0], e[1], ((BYTE *)e)[8], ((BYTE *)e)[9], *(WORD *)((BYTE *)e + 0xa), e[3], e[4]);
+    }
     hex_at("codigo", (const BYTE*)at - 24, 40, (const BYTE*)at);
     char line[600]; int k = 0;
     DWORD *sp = (DWORD*)c->Esp;
@@ -511,6 +519,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID r) {
         log_system();
         AddVectoredExceptionHandler(1, crash_logger);
         config_load();
+        heapdbg_init(cfg_int("Debug", "HeapCheck", 0));
         g_str_port = cfg_int("General", "StrComPort", 1);
         g_divzero_guard = cfg_int("Debug", "DivZeroGuard", 1);
         if (!g_divzero_guard) hlog("protecao contra divisao por zero desligada");

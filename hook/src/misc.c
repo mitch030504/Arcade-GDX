@@ -134,6 +134,22 @@ void *tm_no_vendor_tramp;
 extern void tm_switch_hook(void);
 extern void tm_no_vendor_hook(void);
 
+// Censo do heap do exe (0x401E40), chamado de 0x75528A: ele faz HeapWalk e le
+// cada bloco BUSY devolvido sem manter o heap travado. Com outra thread
+// alocando/liberando, o HeapWalk do Wine devolve uma entrada obsoleta
+// (lpData/cbData de um bloco ja liberado; cbData chega a 0xFFFFFFF8) e a
+// leitura de paginas estoura em exe 00401EF0. O MSDN exige HeapLock em volta
+// de toda a sequencia de HeapWalk quando o heap e compartilhado; o jogo nao faz.
+static void (__cdecl *o_census)(void);
+static void __cdecl census_locked(void) {
+    static LONG calls;
+    HANDLE hp = GetProcessHeap();
+    if (InterlockedIncrement(&calls) == 1) hlog("censo do heap: HeapLock mantido durante o HeapWalk do jogo");
+    HeapLock(hp);
+    o_census();
+    HeapUnlock(hp);
+}
+
 // 0x5F9190 rebuilds the 7-bit Test Mode switch word from board+0x15C..0x162.
 // The guest copies those fields from the live JVS snapshot in 0x5F63C0, which
 // only runs in COM3 worker states 1..4 (state 0 skips the copy), so the refresh
@@ -210,6 +226,19 @@ void patches_apply(HMODULE exe) {
         } else hlog("patch: vendedora IC runtime NAO aplicado");
     }
     options_apply(exe);
+    // HeapWalk multithread exige o heap travado (ver census_locked acima).
+    if (cfg_int("Debug", "HeapLockCensus", 1)) {
+        if (bytes_match(VA(0x75528A), "E8B1CBCAFF")) {
+            o_census = (void (__cdecl *)(void))VA(0x401E40);
+            int32_t rel = (int32_t)((uintptr_t)census_locked - (VA(0x75528A) + 5));
+            if ((uintptr_t)(VA(0x75528A) + 5 + rel) == (uintptr_t)census_locked) {
+                uint8_t code[5] = { 0xE8 };
+                memcpy(code + 1, &rel, 4);
+                write_mem(VA(0x75528A), code, 5);
+                hlog("patch: censo do heap do jogo com HeapLock/HeapUnlock");
+            } else hlog("patch: censo do heap longe demais (%p) - NAO aplicado", census_locked);
+        } else hlog("patch: censo do heap NAO aplicado (versao diferente?)");
+    }
     if (bytes_match(VA(0x8B17B0), "558BEC81EC70060000")) {
         jmp_to(VA(0x8B17B0), fake_dongle_enum);
         hlog("patch: dongle USB ok");
