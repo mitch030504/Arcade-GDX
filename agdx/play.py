@@ -472,7 +472,20 @@ def play(lang=None, extra=()):
         else:
             p = subprocess.Popen(cmd, cwd=paths.GAME, env=env)
         session_started = True
-        p.wait()
+        try:
+            p.wait()
+        finally:
+            # Um INT/TERM no launcher nao chega ao jogo: sem isto o jogo
+            # continua vivo depois que o launcher sai, e o proximo boot colide
+            # com o mutex "MKAGP3" do jogo (Game End + exit 1). Fecha o jogo
+            # junto com o launcher (SeatProcess e Popen tem a mesma interface).
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
         if online is not None:
             snap = online.snapshot()
             commit = snap.get("commit") or {}

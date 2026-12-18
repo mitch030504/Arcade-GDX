@@ -1571,6 +1571,24 @@ def seat_child_main(argv: Optional[list[str]] = None) -> int:
                   file=sys.stderr)
             return 1
         child = subprocess.Popen(guest)
+        # O launcher (e o bridge) podem encerrar este helper enquanto o guest
+        # roda: sem isto o guest sobrevive como orfao dentro do netns e segura o
+        # mutex "MKAGP3" do jogo, fazendo o proximo boot sair com 1 (Game End).
+        def _stop(signum, _frame):
+            try:
+                child.terminate()
+                child.wait(timeout=5)
+            except Exception:
+                try:
+                    child.kill()
+                except Exception:
+                    pass
+            raise SystemExit(128 + int(signum))
+        try:
+            signal.signal(signal.SIGTERM, _stop)
+            signal.signal(signal.SIGINT, _stop)
+        except (ValueError, OSError):
+            pass
         rc = child.wait()
         # Bound to this netns only: do not leave a wineserver holding it open.
         ws = shutil.which("wineserver", path=os.environ.get("PATH"))

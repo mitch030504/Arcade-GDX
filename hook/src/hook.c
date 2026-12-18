@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include "hook.h"
 #include "divlen.h"
 #include "ffb_logic.h"
@@ -291,10 +292,27 @@ static void WINAPI h_OutputDebugStringA(LPCSTR s) {
     o_OutputDebugStringA(s);
 }
 
+// ---------------------------------------------------------------- instancia unica (mutex "MKAGP3")
+// O main do jogo (0x76EEE0) cria CreateMutexW(NULL, TRUE, L"MKAGP3") em 0x76EFFA e, se
+// GetLastError()==ERROR_ALREADY_EXISTS (0xB7), loga "Game End" e sai com 1 por 0x8C6D1B.
+// Duas instancias no MESMO prefixo Wine (mesmo wineserver) colidem, mesmo com pastas de
+// dados diferentes: a segunda sai na hora. Isto so registra o caso; a decisao e do operador.
+static HANDLE (WINAPI *o_CreateMutexW)(LPSECURITY_ATTRIBUTES, BOOL, LPCWSTR);
+static HANDLE WINAPI h_CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL owner, LPCWSTR name) {
+    HANDLE h = o_CreateMutexW(sa, owner, name);
+    DWORD err = GetLastError();
+    if (err == ERROR_ALREADY_EXISTS || (name && wcsstr(name, L"MKAGP3")))
+        hlog("CreateMutexW(%ls) -> %p erro %lu%s", name ? name : L"?", h, (unsigned long)err,
+             err == ERROR_ALREADY_EXISTS ? " (JA EXISTIA: outra instancia viva neste prefixo; o jogo vai sair com 1)" : "");
+    SetLastError(err);
+    return h;
+}
+
 // ---------------------------------------------------------------- init
 static void install_hooks(void) {
     HMODULE exe = GetModuleHandleA(NULL);
 #define H(dll, fn) iat_hook(exe, dll, #fn, (void*)h_##fn, (void**)&o_##fn)
+    H("KERNEL32.dll", CreateMutexW);
     H("KERNEL32.dll", CreateFileA);
     H("KERNEL32.dll", ReadFile);
     H("KERNEL32.dll", WriteFile);
